@@ -181,9 +181,9 @@ Journal retention, systemd version, enabled accounting and the manager's log
 level can affect availability. Retry the same read if a just-finished job's
 accounting record has not appeared yet.
 
-A short or small job may never produce a retained summary. For example,
-systemd 259 starts resource-summary messages at debug level and raises their
-level only when resource counters exceed its thresholds. An info-level manager
+A short or small job may never produce a retained summary. Some systemd
+versions start resource-summary messages at debug level and raise their level
+only when resource counters exceed thresholds. An info-level manager
 can therefore omit a summary even with accounting enabled. Repeated reads
 cannot recover a record that was never logged. Worker-collected cgroup counters
 are separate evidence and must not be substituted for missing manager counters.
@@ -247,13 +247,15 @@ python3 crates/agent-dispatcher/tests/native_acceptance.py \
   --dispatcher "$target_dir/debug/agent-dispatcher" \
   --probe "$target_dir/debug/dispatch-probe" \
   --scratch /absolute/task-owned/registered-scratch \
+  --interactive-memory-reserve-bytes "$INTERACTIVE_MEMORY_RESERVE_BYTES" \
+  --minimum-free-bytes "$MINIMUM_FREE_BYTES" \
   --execute-authorized
 ```
 
-The runner creates real systemd user units and includes CPU, memory-pressure, and free-space fixtures. Review its configured limits and free-space checks before use; run only when they fit an explicitly authorized controller and the current host reserve. Do not run a compiler concurrently with native probes.
+Set the two values from the current host and authorized allocation before running the command. The runner creates real systemd user units and includes CPU, memory-pressure, and free-space fixtures. Review its configured limits and free-space checks before use; run only when they fit an explicitly authorized controller and the current host reserve. Do not run a compiler concurrently with native probes.
 
 The runner exercises process overlap, kernel caps, admission accounting, exclusive serialization, literal arguments, restart adoption, descendant cleanup, native timeout, CPU throttling, memory pressure, fairness, and disk-floor cancellation. It writes evidence under the supplied scratch directory and uses isolated state. It does not install a global policy.
 
 Native acceptance evidence applies only to the exact binary, state, and environment recorded by that run. Test definitions or ordinary Rust results do not establish that an installed binary or a production workload has the same behavior.
 
-See [docs/VALIDATION.md](docs/VALIDATION.md) for the validation record and pending review gate, and [docs/DESIGN.md](docs/DESIGN.md) for implementation boundaries.
+See [docs/VALIDATION.md](docs/VALIDATION.md) for the test procedure and evidence boundaries, and [docs/DESIGN.md](docs/DESIGN.md) for implementation boundaries.

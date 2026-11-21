@@ -29,12 +29,19 @@ def main():
     parser.add_argument('--recovery-test-executable', required=True, type=Path)
     parser.add_argument('--test-sha256', required=True)
     parser.add_argument('--task-root', required=True, type=Path)
+    parser.add_argument('--interactive-memory-reserve-bytes', required=True, type=int)
+    parser.add_argument('--minimum-free-bytes', required=True, type=int)
     args = parser.parse_args()
     os.umask(0o077)
+    if args.interactive_memory_reserve_bytes < 1 or args.minimum_free_bytes < 1:
+        raise ValueError('memory reserve and minimum free space must be positive')
     root = args.task_root.resolve(strict=True)
     assert root == args.task_root and root.stat().st_uid == os.getuid()
     assert root.stat().st_mode & 0o077 == 0
     assert not (root / 'native-fence-probes').exists()
+    space = os.statvfs(root)
+    available = space.f_bavail * space.f_frsize
+    assert available > args.minimum_free_bytes, 'task root is below the requested free-space floor'
     for path, digest in [(args.binary, args.binary_sha256),
                          (args.legacy_binary, args.legacy_sha256),
                          (args.recovery_test_executable, args.test_sha256)]:
@@ -50,10 +57,17 @@ def main():
         state = case / 'state'
         cli = [str(args.binary), '--state-dir', str(state)]
         resources = dict(cpu_millis=100, memory_bytes=33554432, tasks=8, disk_bytes=1048576)
-        config = dict(budget=resources, interactive_memory_reserve_bytes=12717129728,
-                      disk_free_floor_bytes=8589934592, disk_path=str(root),
-                      max_parallel=1, bypass_limit=1, poll_seconds=1,
-                      stop_grace_seconds=1, execution_enabled=True)
+        config = dict(
+            budget=resources,
+            interactive_memory_reserve_bytes=args.interactive_memory_reserve_bytes,
+            disk_free_floor_bytes=args.minimum_free_bytes,
+            disk_path=str(root),
+            max_parallel=1,
+            bypass_limit=1,
+            poll_seconds=1,
+            stop_grace_seconds=1,
+            execution_enabled=True,
+        )
         spec = dict(label='isolated launch fence probe', authorization_ref='explicit native recovery validation',
                     argv=['/usr/bin/true'], cwd=str(root), env={'PATH': '/usr/bin:/bin'},
                     estimate=resources, limits=resources, timeout_seconds=15, exclusive_keys=[])

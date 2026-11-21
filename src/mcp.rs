@@ -1,12 +1,28 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
+use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 const OUTPUT_LIMIT: usize = 64 * 1024;
+const ADAPTER_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const REQUEST_LIMIT: usize = 1024 * 1024;
+const MAX_DISPATCHER_WORKERS: usize = 16;
+const DISPATCHER_TOOLS: &[&str] = &[
+    "dispatcher_doctor",
+    "dispatcher_init",
+    "dispatcher_status",
+    "dispatcher_submit",
+    "dispatcher_wait",
+    "dispatcher_ack",
+    "dispatcher_cancel",
+    "dispatcher_run_once",
+    "dispatcher_reconcile",
+    "dispatcher_logs",
+    "dispatcher_usage",
+];
 const TOOLS: &[(&str, &str, &[&str])] = &[
     (
         "toolkit_dispatch",
@@ -106,12 +122,32 @@ fn tool_list() -> Vec<Value> {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
         }));
     }
+    if [
+        "RESEARCH_RELAY_DISCOVERY_SCRIPT",
+        "RESEARCH_RELAY_DISCOVERY_PROFILE",
+        "RESEARCH_RELAY_DISCOVERY_RELAY",
+        "RESEARCH_RELAY_DISCOVERY_RECOVER",
+    ]
+    .iter()
+    .all(|name| configured_path(name).is_some())
+    {
+        if let Ok(mut discovery) = discovery_tool_definition() {
+            discovery["name"] = json!("research_relay_discovery");
+            tools.push(discovery);
+        }
+    }
+    if configured_path("AGENT_DISPATCHER_ADAPTER").is_some() {
+        if let Ok(dispatcher_tools) = dispatcher_tool_definitions() {
+            tools.extend(dispatcher_tools);
+        }
+    }
     tools.extend(TOOLS.iter().map(|(name, group, operations)| {
         json!({
             "name": name, "description": format!("Run a bounded Agent Toolkit {group} operation."),
             "inputSchema": {"type":"object", "required":["command"], "additionalProperties":false,
-                "properties": {"command":{"type":"string","enum":operations},
-                    "args":{"type":"array","items":{"type":"string"},"maxItems":128}}}
+            "properties": {"command":{"type":"string","enum":operations},
+                    "args":{"type":"array","items":{"type":"string"},"maxItems":128}}},
+            "annotations":{"readOnlyHint":false,"destructiveHint":true,"openWorldHint":false}
         })
     }));
     tools
@@ -125,6 +161,149 @@ fn configured_path(name: &str) -> Option<PathBuf> {
 
 fn tool_text(text: String, error: bool) -> Value {
     json!({"content":[{"type":"text","text":text}],"isError":error})
+}
+
+fn python_command() -> OsString {
+    std::env::var_os("AGENT_TOOLKIT_PYTHON").unwrap_or_else(|| OsString::from("python3"))
+}
+
+fn adapter_path(name: &str) -> Result<PathBuf> {
+    configured_path(name)
+        .with_context(|| format!("set {name} to the installed compatibility adapter"))
+}
+
+fn run_json_adapter(mut command: Command, request: &Value) -> Result<Value> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("adapter stdin was not captured")?;
+    serde_json::to_writer(&mut stdin, request)?;
+    stdin.write_all(b"\n")?;
+    drop(stdin);
+
+    let stdout = child
+        .stdout
+        .take()
+        .context("adapter stdout was not captured")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("adapter stderr was not captured")?;
+    let (status, stdout, stderr) = thread::scope(|scope| -> Result<_> {
+        let stdout = scope.spawn(move || capture_bounded(stdout, ADAPTER_OUTPUT_LIMIT));
+        let stderr = scope.spawn(move || capture_bounded(stderr, OUTPUT_LIMIT));
+        let status = child.wait()?;
+        let stdout = stdout
+            .join()
+            .map_err(|_| anyhow::anyhow!("adapter stdout capture failed"))??;
+        let stderr = stderr
+            .join()
+            .map_err(|_| anyhow::anyhow!("adapter stderr capture failed"))??;
+        Ok((status, stdout, stderr))
+    })?;
+    ensure!(
+        !stdout.1,
+        "adapter response exceeds {ADAPTER_OUTPUT_LIMIT} bytes"
+    );
+    let output = String::from_utf8(stdout.0).context("adapter returned non-UTF-8 output")?;
+    match serde_json::from_str(&output) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let stderr = String::from_utf8_lossy(&stderr.0);
+            let detail = stderr.trim();
+            let code = status
+                .code()
+                .map(|code| format!(" (exit status {code})"))
+                .unwrap_or_default();
+            Err(anyhow::anyhow!(
+                "adapter returned invalid JSON{code}: {}{}",
+                error,
+                if detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", detail.chars().take(500).collect::<String>())
+                }
+            ))
+        }
+    }
+}
+
+fn dispatcher_adapter_request(request: &Value) -> Result<Value> {
+    let adapter = adapter_path("AGENT_DISPATCHER_ADAPTER")?;
+    let mut command = Command::new(python_command());
+    command.arg("-B").arg(adapter);
+    run_json_adapter(command, request)
+}
+
+fn dispatcher_tool_definitions() -> Result<Vec<Value>> {
+    let response = dispatcher_adapter_request(&json!({"method":"tools/list"}))?;
+    let definitions = response["tools"]
+        .as_array()
+        .context("dispatcher adapter returned no tool list")?;
+    let live = definitions
+        .iter()
+        .filter(|tool| {
+            tool.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| DISPATCHER_TOOLS.contains(&name))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for expected in DISPATCHER_TOOLS {
+        ensure!(
+            live.iter().any(|tool| tool["name"] == *expected),
+            "dispatcher adapter did not publish {expected}"
+        );
+    }
+    Ok(live)
+}
+
+fn discovery_command() -> Result<Command> {
+    let script = adapter_path("RESEARCH_RELAY_DISCOVERY_SCRIPT")?;
+    let profile = configured_path("RESEARCH_RELAY_DISCOVERY_PROFILE")
+        .context("set RESEARCH_RELAY_DISCOVERY_PROFILE")?;
+    let relay = configured_path("RESEARCH_RELAY_DISCOVERY_RELAY")
+        .context("set RESEARCH_RELAY_DISCOVERY_RELAY")?;
+    let recover = configured_path("RESEARCH_RELAY_DISCOVERY_RECOVER")
+        .context("set RESEARCH_RELAY_DISCOVERY_RECOVER")?;
+    let mut command = Command::new(python_command());
+    command
+        .arg("-B")
+        .arg(script)
+        .arg("--profile")
+        .arg(profile)
+        .arg("--relay")
+        .arg(relay)
+        .arg("--recover")
+        .arg(recover);
+    Ok(command)
+}
+
+fn discovery_tool_definition() -> Result<Value> {
+    let mut command = Command::new(python_command());
+    command
+        .arg("-B")
+        .arg(adapter_path("RESEARCH_RELAY_DISCOVERY_SCRIPT")?)
+        .arg("--describe")
+        .stdin(Stdio::null());
+    let output = command.output()?;
+    ensure!(
+        output.status.success(),
+        "discovery adapter could not describe its tool"
+    );
+    serde_json::from_slice(&output.stdout)
+        .context("discovery adapter returned invalid tool definition")
+}
+
+fn discovery_tool(args: &Value) -> Result<Value> {
+    let mut command = discovery_command()?;
+    command.arg("--mcp-result");
+    run_json_adapter(command, args)
 }
 
 fn citation_args(args: &Map<String, Value>) -> Result<Vec<String>> {
@@ -438,14 +617,25 @@ fn experiment_tool(state: &Path, name: &str, args: &Value) -> Result<Value> {
 }
 
 fn capture(mut stream: impl Read) -> io::Result<(String, bool)> {
-    let mut retained = Vec::new();
-    (&mut stream)
-        .take(OUTPUT_LIMIT as u64 + 1)
-        .read_to_end(&mut retained)?;
-    let truncated = retained.len() > OUTPUT_LIMIT;
-    retained.truncate(OUTPUT_LIMIT);
-    io::copy(&mut stream, &mut io::sink())?;
+    let (retained, truncated) = capture_bounded(&mut stream, OUTPUT_LIMIT)?;
     Ok((String::from_utf8_lossy(&retained).into_owned(), truncated))
+}
+
+fn capture_bounded(mut stream: impl Read, limit: usize) -> io::Result<(Vec<u8>, bool)> {
+    let mut retained = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    let mut truncated = false;
+    loop {
+        let read = stream.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(retained.len());
+        let keep = remaining.min(read);
+        retained.extend_from_slice(&buffer[..keep]);
+        truncated |= keep < read;
+    }
+    Ok((retained, truncated))
 }
 
 fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
@@ -467,27 +657,29 @@ fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
         operations.contains(&operation),
         "unsupported MCP operation: {operation}"
     );
-    let mut argv = Vec::new();
+    let mut argv: Vec<OsString> = Vec::new();
     if let Some(supplied) = arguments.get("args") {
         let supplied = supplied.as_array().context("args must be an array")?;
         ensure!(supplied.len() <= 128, "too many arguments");
         for item in supplied {
             let item = item.as_str().context("each argument must be a string")?;
             ensure!(item.len() <= 32 * 1024, "argument is too long");
-            argv.push(item);
+            argv.push(OsString::from(item));
         }
     }
     if *group == "dispatch" && operation == "wait" {
         let mut supplied = false;
         for (index, arg) in argv.iter().enumerate() {
-            let timeout = if *arg == "--timeout-seconds" {
+            let arg = arg.to_string_lossy();
+            let timeout = if arg == "--timeout-seconds" {
                 Some(
-                    *argv
-                        .get(index + 1)
-                        .context("--timeout-seconds needs a value")?,
+                    argv.get(index + 1)
+                        .context("--timeout-seconds needs a value")?
+                        .to_string_lossy()
+                        .into_owned(),
                 )
             } else {
-                arg.strip_prefix("--timeout-seconds=")
+                arg.strip_prefix("--timeout-seconds=").map(str::to_owned)
             };
             if let Some(timeout) = timeout {
                 supplied = true;
@@ -498,7 +690,18 @@ fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
             }
         }
         if !supplied {
-            argv.extend(["--timeout-seconds", "30"]);
+            argv.extend([OsString::from("--timeout-seconds"), OsString::from("30")]);
+        }
+    }
+    if *group == "lease" {
+        if let Some(path) = configured_path("TMP_TTL_STATE_DIR") {
+            if argv.iter().any(|arg| {
+                let arg = arg.to_string_lossy();
+                arg == "--state-dir" || arg.starts_with("--state-dir=")
+            }) {
+                anyhow::bail!("lease MCP uses the configured TMP_TTL_STATE_DIR");
+            }
+            argv.splice(0..0, [OsString::from("--state-dir"), path.into_os_string()]);
         }
     }
     let mut child = Command::new(std::env::current_exe()?)
@@ -574,6 +777,14 @@ fn response(
             } else if name == "relay_find_source" {
                 find_source_tool(evidence_session, args)
                     .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if name == "research_relay_discovery" {
+                discovery_tool(args).unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if DISPATCHER_TOOLS.contains(&name) {
+                dispatcher_adapter_request(&json!({
+                    "method":"tools/call",
+                    "params":{"name":name,"arguments":args}
+                }))
+                .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
             } else if name.starts_with("experiment_") {
                 let (value, failed) = match experiment_tool(state, name, args) {
                     Ok(value) => (value, false),
@@ -602,10 +813,19 @@ fn response(
 }
 
 pub(crate) fn run(state: &Path) -> Result<()> {
-    let mut stdout = io::stdout().lock();
     let mut stdin = io::BufReader::new(io::stdin().lock());
     let mut evidence_session = research_relay::EvidenceSession::default();
+    let mut workers: Vec<JoinHandle<()>> = Vec::new();
     loop {
+        let mut pending = Vec::with_capacity(workers.len());
+        for worker in workers.drain(..) {
+            if worker.is_finished() {
+                let _ = worker.join();
+            } else {
+                pending.push(worker);
+            }
+        }
+        workers = pending;
         let mut line = Vec::new();
         if stdin
             .by_ref()
@@ -616,16 +836,58 @@ pub(crate) fn run(state: &Path) -> Result<()> {
             break;
         }
         ensure!(line.len() <= REQUEST_LIMIT, "MCP request exceeds limit");
-        let reply = match serde_json::from_slice::<Value>(&line) {
-            Ok(message) => response(state, message, &mut evidence_session),
-            Err(_) => Some(
-                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
-            ),
+        let message = match serde_json::from_slice::<Value>(&line) {
+            Ok(message) => message,
+            Err(_) => {
+                let mut stdout = io::stdout().lock();
+                writeln!(
+                    stdout,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})
+                )?;
+                stdout.flush()?;
+                continue;
+            }
         };
-        if let Some(reply) = reply {
+        let dispatcher_call = message.get("method").and_then(Value::as_str) == Some("tools/call")
+            && message.get("id").is_some()
+            && message["params"]["name"]
+                .as_str()
+                .is_some_and(|name| DISPATCHER_TOOLS.contains(&name));
+        if dispatcher_call && workers.len() < MAX_DISPATCHER_WORKERS {
+            let state = state.to_path_buf();
+            workers.push(thread::spawn(move || {
+                let mut evidence_session = research_relay::EvidenceSession::default();
+                if let Some(reply) = response(&state, message, &mut evidence_session) {
+                    let mut stdout = io::stdout().lock();
+                    let _ = writeln!(stdout, "{reply}");
+                    let _ = stdout.flush();
+                }
+            }));
+        } else if dispatcher_call {
+            let id = message.get("id").cloned().unwrap_or(Value::Null);
+            let reply = json!({
+                "jsonrpc":"2.0",
+                "id":id,
+                "result":{
+                    "content":[{"type":"text","text":"Dispatcher MCP bridge is busy; retry this call."}],
+                    "isError":true,
+                    "structuredContent":{"code":"busy","retryable":true}
+                }
+            });
+            let mut stdout = io::stdout().lock();
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        } else if let Some(reply) = response(state, message, &mut evidence_session) {
+            let mut stdout = io::stdout().lock();
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
         }
+    }
+    for worker in workers {
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("MCP request worker panicked"))?;
     }
     Ok(())
 }

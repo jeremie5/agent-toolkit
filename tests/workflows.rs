@@ -581,6 +581,145 @@ fn unified_mcp_exposes_ledger_and_runs_a_lease_operation() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn dispatcher_wait_keeps_native_ledger_reads_responsive_and_ordered() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let entered = fixture.path().join("dispatcher-wait-entered");
+    let release = fixture.path().join("dispatcher-wait-release");
+    let adapter = fixture.path().join("fake-dispatcher.py");
+    let names = serde_json::to_string(&[
+        "dispatcher_doctor",
+        "dispatcher_init",
+        "dispatcher_status",
+        "dispatcher_submit",
+        "dispatcher_wait",
+        "dispatcher_ack",
+        "dispatcher_cancel",
+        "dispatcher_run_once",
+        "dispatcher_reconcile",
+        "dispatcher_logs",
+        "dispatcher_usage",
+    ])
+    .unwrap();
+    let python_path =
+        |path: &Path| serde_json::to_string(&path.to_string_lossy().into_owned()).unwrap();
+    let script = r#"
+import json
+import sys
+import time
+from pathlib import Path
+
+entered = Path(@ENTERED@)
+release = Path(@RELEASE@)
+request = json.load(sys.stdin)
+if request.get("method") == "tools/list":
+    print(json.dumps({"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in @NAMES@]}))
+elif request.get("method") == "tools/call" and request.get("params", {}).get("name") == "dispatcher_wait":
+    entered.touch()
+    deadline = time.monotonic() + 4
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    print(json.dumps({"content": [{"type": "text", "text": "wait completed"}], "isError": False}))
+else:
+    print(json.dumps({"content": [{"type": "text", "text": "unexpected request"}], "isError": True}))
+"#;
+    let script = script
+        .replace("@ENTERED@", &python_path(&entered))
+        .replace("@RELEASE@", &python_path(&release))
+        .replace("@NAMES@", &names);
+    std::fs::write(&adapter, script).unwrap();
+
+    let mut child = toolkit(fixture.path())
+        .arg("mcp")
+        .env("AGENT_DISPATCHER_ADAPTER", &adapter)
+        .env("AGENT_TOOLKIT_PYTHON", "python3")
+        .env_remove("RESEARCH_RELAY_ROOT")
+        .env_remove("RESEARCH_RELAY_DISCOVERY_PROFILE")
+        .env_remove("RESEARCH_RELAY_DISCOVERY_SCRIPT")
+        .env_remove("RESEARCH_RELAY_DISCOVERY_RELAY")
+        .env_remove("RESEARCH_RELAY_DISCOVERY_RECOVER")
+        .env_remove("TMP_TTL_STATE_DIR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let call = |id, name: &str, arguments| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let read_reply = |output: &mut BufReader<_>| {
+        let mut line = String::new();
+        assert_ne!(
+            output.read_line(&mut line).unwrap(),
+            0,
+            "MCP process closed stdout"
+        );
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let list = read_reply(&mut output);
+    assert_eq!(list["id"], 1);
+    assert!(
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "dispatcher_wait")
+    );
+
+    for (id, session_id) in [(2, "idle-first"), (3, "idle-second")] {
+        writeln!(
+            input,
+            "{}",
+            call(id, "request_latest", json!({"session_id":session_id}))
+        )
+        .unwrap();
+    }
+    input.flush().unwrap();
+    assert_eq!(read_reply(&mut output)["id"], 2);
+    assert_eq!(read_reply(&mut output)["id"], 3);
+
+    writeln!(input, "{}", call(4, "dispatcher_wait", json!({}))).unwrap();
+    input.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !entered.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        entered.exists(),
+        "fake Dispatcher adapter did not receive wait"
+    );
+
+    writeln!(
+        input,
+        "{}",
+        call(5, "request_latest", json!({"session_id":"during-wait"}))
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let native = read_reply(&mut output);
+    assert_eq!(native["id"], 5, "native Ledger read waited for Dispatcher");
+
+    std::fs::write(&release, "release").unwrap();
+    let dispatcher = read_reply(&mut output);
+    assert_eq!(dispatcher["id"], 4);
+    assert_eq!(dispatcher["result"]["isError"], false);
+    drop(input);
+    drop(output);
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn comparison_claims_and_original_citations_recover_verified_lines_in_cli_and_mcp() {
     let fixture = tempfile::tempdir().unwrap();

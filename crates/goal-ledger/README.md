@@ -120,8 +120,9 @@ From the workspace root:
 ```sh
 cargo test --locked -p goal-ledger
 cargo build --locked -p goal-ledger
-python3 crates/goal-ledger/tests/desktop_compaction.py --codex "$(command -v codex)" --ledger target/debug/goal-ledger
-python3 crates/goal-ledger/tests/steer_compaction.py --codex "$(command -v codex)" --ledger target/debug/goal-ledger
+target_dir="${CARGO_TARGET_DIR:-target}"
+python3 crates/goal-ledger/tests/desktop_compaction.py --codex "$(command -v codex)" --ledger "$target_dir/debug/goal-ledger"
+python3 crates/goal-ledger/tests/steer_compaction.py --codex "$(command -v codex)" --ledger "$target_dir/debug/goal-ledger"
 ```
 
 Use a Codex binary that supports the immediate compact-session hook. The

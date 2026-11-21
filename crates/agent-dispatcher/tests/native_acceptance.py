@@ -18,8 +18,12 @@ def main():
     parser.add_argument("--dispatcher", type=Path, required=True)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--interactive-memory-reserve-bytes", type=int, required=True)
+    parser.add_argument("--minimum-free-bytes", type=int, required=True)
     parser.add_argument("--execute-authorized", action="store_true", required=True)
     args = parser.parse_args()
+    if args.interactive_memory_reserve_bytes < 1 or args.minimum_free_bytes < 1:
+        raise RuntimeError("memory reserve and minimum free space must be positive")
     for path in (args.dispatcher, args.probe, args.scratch):
         if not path.is_absolute() or path.resolve() != path:
             raise RuntimeError("paths must be absolute and canonical")
@@ -32,8 +36,8 @@ def main():
     state = work / "state"
     config = {
         "budget": {"cpu_millis": 200, "memory_bytes": 128 << 20, "tasks": 32, "disk_bytes": 32 << 20},
-        "interactive_memory_reserve_bytes": 4 << 30,
-        "disk_free_floor_bytes": 8 << 30,
+        "interactive_memory_reserve_bytes": args.interactive_memory_reserve_bytes,
+        "disk_free_floor_bytes": args.minimum_free_bytes,
         "disk_path": str(work), "max_parallel": 2, "bypass_limit": 2,
         "poll_seconds": 1, "stop_grace_seconds": 1, "execution_enabled": True,
     }
@@ -236,7 +240,7 @@ def main():
         floor_config = json.loads(json.dumps(config))
         space = os.statvfs(work)
         initial_free = space.f_bavail * space.f_frsize
-        assert initial_free > (8 << 30) + (64 << 20)
+        assert initial_free > args.minimum_free_bytes + (64 << 20)
         floor_config["disk_free_floor_bytes"] = initial_free - (17 << 20)
         call("init", "--config", write("floor-config.json", floor_config))
         floor_active, floor_waiting = submit(), submit()
@@ -251,7 +255,7 @@ def main():
             os.fsync(output.fileno())
         space = os.statvfs(work)
         final_free = space.f_bavail * space.f_frsize
-        assert (8 << 30) < final_free < floor_config["disk_free_floor_bytes"], "test threshold was not crossed safely"
+        assert args.minimum_free_bytes < final_free < floor_config["disk_free_floor_bytes"], "test threshold was not crossed safely"
         call("run", "--once")
         floor_after = snapshot()
         assert floor_after[floor_active]["phase"] == "failed"

@@ -243,11 +243,13 @@ SDK tool schemas and results, token file handling, and service command escaping.
 
 ## Verify
 
-The tests use an SDK stdio client against a real binary and private temporary
-execution-disabled queues. They never start submitted jobs:
+The SDK tests use isolated, execution-disabled queues. They never start
+submitted jobs. From the workspace root, run:
 
 ```sh
-AGENT_DISPATCHER_TEST_BINARY=/absolute/validated/agent-dispatcher \
+target_dir="${CARGO_TARGET_DIR:-target}"
+AGENT_DISPATCHER_TEST_BINARY="$target_dir/debug/agent-dispatcher" \
+  PYTHONDONTWRITEBYTECODE=1 \
   ~/.local/share/agent-dispatcher/integration-venv/bin/python \
   -m unittest discover -s crates/agent-dispatcher/integrations/codex -p 'test_*.py' -v
 ```
