@@ -23,7 +23,7 @@ def main():
     parser.add_argument("--update", action="store_true", help="Replace this installed skill/adapter")
     options = parser.parse_args()
     source = Path(__file__).resolve().parent
-    repository = source.parents[1]
+    workspace = source.parents[3]
     binary_source = options.dispatcher.resolve(strict=True)
     if not os.access(binary_source, os.X_OK):
         parser.error("--dispatcher must be executable")
@@ -65,7 +65,7 @@ def main():
     adapter = runtime / "server.py"
     shutil.copy2(source / "server.py", adapter)
     # Copy this skill's maintained files, leaving unrelated custom additions intact.
-    shutil.copytree(repository / "skills/agent-dispatcher", skill, dirs_exist_ok=options.update)
+    shutil.copytree(workspace / ".agents/skills/agent-dispatcher", skill, dirs_exist_ok=options.update)
     link.parent.mkdir(parents=True, exist_ok=True)
     # Atomic pointer update; the old content-addressed binary remains available.
     temporary_link = link.with_name(f"agent-dispatcher-install-{uuid.uuid4().hex}")

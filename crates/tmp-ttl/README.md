@@ -21,7 +21,7 @@ crates/tmp-ttl/install.sh
 
 The installer builds this crate with the workspace's current target directory,
 installs `~/.local/bin/tmp-ttl`, enables the user service, and installs the
-[`tmp-ttl` agent skill](skill/tmp-ttl/SKILL.md) under
+[`tmp-ttl` agent skill](../../.agents/skills/tmp-ttl/SKILL.md) under
 `${CODEX_HOME:-~/.codex}/skills/tmp-ttl`. The service starts with the user
 manager. To clean leases while logged out, enable user lingering with
 `loginctl enable-linger "$USER"`. Overdue leases are cleaned at the next startup

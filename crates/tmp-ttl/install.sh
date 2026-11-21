@@ -21,7 +21,7 @@ install -d "$HOME/.local/bin" "$HOME/.config/systemd/user" "${CODEX_HOME:-$HOME/
 install -m 755 "$CARGO_TARGET_DIR/release/tmp-ttl" "$HOME/.local/bin/tmp-ttl.new"
 mv -f "$HOME/.local/bin/tmp-ttl.new" "$HOME/.local/bin/tmp-ttl"
 install -m 644 systemd/tmp-ttl.service "$HOME/.config/systemd/user/tmp-ttl.service"
-install -m 644 skill/tmp-ttl/SKILL.md "${CODEX_HOME:-$HOME/.codex}/skills/tmp-ttl/SKILL.md"
+install -m 644 "$tmp_ttl_workspace_root/.agents/skills/tmp-ttl/SKILL.md" "${CODEX_HOME:-$HOME/.codex}/skills/tmp-ttl/SKILL.md"
 systemctl --user daemon-reload
 systemctl --user enable tmp-ttl.service
 systemctl --user restart tmp-ttl.service

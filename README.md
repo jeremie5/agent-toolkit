@@ -27,6 +27,20 @@ cargo run --locked -- platform
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the Python test commands and contribution guidance.
 
+### Agent skills
+
+Codex discovers the skills in this checkout under [`.agents/skills`](.agents/skills). They use the [configured MCP server](docs/app-mcp.md) or the component CLI.
+
+| Skill | Use it to |
+| --- | --- |
+| [`$agent-toolkit`](.agents/skills/agent-toolkit/SKILL.md) | Resume a recorded request, branch or rebase an experiment, and recover evidence for a new question. |
+| [`$agent-dispatcher`](.agents/skills/agent-dispatcher/SKILL.md) | Submit an authorized job, reconnect to its completion, and verify cleanup. |
+| [`$tmp-ttl`](.agents/skills/tmp-ttl/SKILL.md) | Create, renew, and retire leased scratch directories. |
+
+For agents working in another repository, copy the desired skill folders into that project's `.agents/skills/` directory, or install them under `$CODEX_HOME/skills/` for user-wide discovery. The default user directory is `~/.codex/skills/`.
+
+### State directories
+
 The following paths are relative to the toolkit state directory.
 
 | Command | Owns | State |
