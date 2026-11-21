@@ -4,7 +4,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from integrations.codex import server
+import server
 
 
 class ExactJobToolTests(unittest.TestCase):
