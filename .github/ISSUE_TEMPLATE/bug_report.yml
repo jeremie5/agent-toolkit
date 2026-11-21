@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible problem.
+title: ""
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How to reproduce
+      description: Include the command or a small example.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Platform and Rust version
+      placeholder: Linux, macOS, or Windows; output of rustc --version
+    validations:
+      required: false

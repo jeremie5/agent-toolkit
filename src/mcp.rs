@@ -1,0 +1,631 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::{Map, Value, json};
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+
+const OUTPUT_LIMIT: usize = 64 * 1024;
+const REQUEST_LIMIT: usize = 1024 * 1024;
+const TOOLS: &[(&str, &str, &[&str])] = &[
+    (
+        "toolkit_dispatch",
+        "dispatch",
+        &[
+            "init",
+            "submit",
+            "wait",
+            "ack",
+            "status",
+            "cancel",
+            "run-job",
+            "reconcile",
+            "logs",
+            "usage",
+            "doctor",
+        ],
+    ),
+    (
+        "toolkit_lease",
+        "lease",
+        &[
+            "create",
+            "register",
+            "allow-root",
+            "renew",
+            "forget",
+            "list",
+            "sweep",
+        ],
+    ),
+    (
+        "toolkit_research",
+        "research",
+        &[
+            "publish", "show", "find", "brief", "read", "compare", "watch", "inbox", "ack",
+            "receipts", "recover", "lineage",
+        ],
+    ),
+];
+
+fn tool_list() -> Vec<Value> {
+    let mut tools = goal_ledger::mcp::tool_definitions();
+    tools.extend(research_relay::mcp::tool_definitions());
+    if configured_path("RESEARCH_RELAY_PROFILE").is_some() {
+        tools.push(json!({
+            "name":"relay_evidence","description":"Find a topic and verify its pinned evidence.",
+            "inputSchema":{
+                "type":"object","required":["topic","mode"],"additionalProperties":false,
+                "properties":{
+                    "topic":{"type":"string","minLength":1,"maxLength":4096},
+                    "mode":{"type":"string","enum":["evidence","verify","source","comparison","claims","primary","original","witness","proof"],"description":"Proof returns verified facts or excerpts with original citations. Verify with explicit citations reopens the ranges and returns their coverage. Original returns original source text."},
+                    "pins":{"type":"array","maxItems":256,"items":{"type":"integer","minimum":1}},
+                    "citations":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string","maxLength":4096},"description":"In verify or original mode, use comparison aliases or cited relative file ranges, such as B:40-48 or docs/notes.md:1-3."},
+                    "cover_proof":{"type":"boolean","description":"In verify mode, also return ranges from the preceding proof that the supplied citations do not cover."},
+                    "context":{"type":"boolean","description":"Include requested lines outside the checked pins in original or verify mode. After a compact literal proof with reuse enabled, an original read with reuse shows only verified lines by default. Use true for neighboring lines."},
+                    "reuse":{"type":"boolean","description":"Proof sets reuse for later original reads, which can override it. Reuse omits unchanged text after checking the source. Verify accepts this setting and checks all selected citations."},
+                    "compact":{"type":"boolean","description":"In proof mode, shorten exact line citations and list comparison paths once. Can be retained on original or verify follow-ups."},
+                    "literal":{"type":"boolean","description":"In proof mode, show original lines beside results and decisions, or contiguous projected excerpts. Can be retained on original or verify follow-ups."},
+                    "source_lines":{"type":"boolean","description":"In claims mode, include the literal checked report lines with the claims."},
+                    "structured":{"type":"boolean","description":"Return the comparison as structured content."}
+                }
+            },
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+        }));
+        tools.push(json!({
+            "name":"relay_read_source",
+            "description":"Read original project lines by topic, or resume a long read with its returned cursor. Recheck selected pins and omit unchanged lines already shown. Set verify_only for a citation check.",
+            "inputSchema":{
+                "type":"object","additionalProperties":false,
+                "properties":{
+                    "topic":{"type":"string","minLength":1,"maxLength":4096},
+                    "cursor":{"type":"string","minLength":2,"maxLength":21,"description":"Continue a source read in this connection. Pass the returned cursor by itself."},
+                    "citations":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string","maxLength":4096},"description":"Use setup, cases, decision, scope, or cited for groups. Use comparison aliases or cited relative file ranges, such as B:40-48 or docs/notes.md:1-3, for specific lines."},
+                    "context":{"type":"boolean","description":"Include neighboring lines within the requested ranges, marked with ~. Citation checks report them separately."},
+                    "verify_only":{"type":"boolean","description":"Reopen the explicit source ranges, verify applicable digests, and return citation coverage without source bodies."},
+                    "page_offset":{"type":"integer","minimum":0,"description":"Numeric offset for callers passing the same topic, ranges and context. Fresh explicit reads return a cursor."}
+                }
+            },
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+        }));
+        tools.push(json!({
+            "name":"relay_find_source",
+            "description":"Find literal text in a topic's original evidence files. Returns short, cited excerpts with original line numbers. Matches ignore ASCII case.",
+            "inputSchema":{
+                "type":"object","required":["topic","terms"],"additionalProperties":false,
+                "properties":{
+                    "topic":{"type":"string","minLength":1,"maxLength":4096},
+                    "terms":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256},"description":"Literal words, identifiers, or single-line phrases. Each term is searched independently."},
+                    "citations":{"type":"array","maxItems":256,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Optional exact file or alias ranges to search, such as B:40-48."},
+                    "context":{"type":"boolean","default":false,"description":"Also search lines outside verified pins in the same source files, marked with ~."},
+                    "radius":{"type":"integer","minimum":0,"default":1,"description":"Requested surrounding lines per hit, capped at 2 on each side."},
+                    "limit":{"type":"integer","minimum":1,"default":2,"description":"Requested matching lines per term, capped at 4."},
+                    "reuse":{"type":"boolean","description":"Keep citations and omit identical lines already shown in this connection. Inherits proof reuse by default."}
+                }
+            },
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
+        }));
+    }
+    tools.extend(TOOLS.iter().map(|(name, group, operations)| {
+        json!({
+            "name": name, "description": format!("Run a bounded Agent Toolkit {group} operation."),
+            "inputSchema": {"type":"object", "required":["command"], "additionalProperties":false,
+                "properties": {"command":{"type":"string","enum":operations},
+                    "args":{"type":"array","items":{"type":"string"},"maxItems":128}}}
+        })
+    }));
+    tools
+}
+
+fn configured_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+}
+
+fn tool_text(text: String, error: bool) -> Value {
+    json!({"content":[{"type":"text","text":text}],"isError":error})
+}
+
+fn citation_args(args: &Map<String, Value>) -> Result<Vec<String>> {
+    args.get("citations")
+        .map(|value| -> Result<Vec<String>> {
+            let items = value.as_array().context("citations must be an array")?;
+            ensure!(
+                (1..=256).contains(&items.len()),
+                "select 1 to 256 citations"
+            );
+            items
+                .iter()
+                .map(|citation| {
+                    let citation = citation
+                        .as_str()
+                        .filter(|value| !value.is_empty() && value.len() <= 4096)
+                        .context("each citation must be a string of 1 to 4096 bytes")?;
+                    Ok(citation.to_owned())
+                })
+                .collect()
+        })
+        .transpose()
+        .map(|citations| citations.unwrap_or_default())
+}
+
+fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
+    let profile =
+        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+    let args = args.as_object().context("arguments must be an object")?;
+    ensure!(
+        args.keys().all(|key| matches!(
+            key.as_str(),
+            "topic"
+                | "mode"
+                | "pins"
+                | "citations"
+                | "structured"
+                | "context"
+                | "source_lines"
+                | "reuse"
+                | "compact"
+                | "literal"
+                | "cover_proof"
+        )),
+        "unexpected evidence argument"
+    );
+    let topic = args
+        .get("topic")
+        .and_then(Value::as_str)
+        .context("topic must be a string")?;
+    let mode = args
+        .get("mode")
+        .and_then(Value::as_str)
+        .context("mode must be a string")?;
+    let pins = args
+        .get("pins")
+        .map(|value| -> Result<Vec<usize>> {
+            value
+                .as_array()
+                .context("pins must be an array")?
+                .iter()
+                .map(|pin| {
+                    pin.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0)
+                        .context("pins must be positive integers")
+                })
+                .collect()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let structured = args
+        .get("structured")
+        .map(|value| value.as_bool().context("structured must be a boolean"))
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(
+        !structured || mode == "comparison",
+        "structured output requires comparison mode"
+    );
+    let citations = citation_args(args)?;
+    let cover_proof = args
+        .get("cover_proof")
+        .map(|value| value.as_bool().context("cover_proof must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    ensure!(
+        !cover_proof || (mode == "verify" && !citations.is_empty()),
+        "cover_proof requires verify mode and explicit citations"
+    );
+    let source_lines = args
+        .get("source_lines")
+        .map(|value| value.as_bool().context("source_lines must be a boolean"))
+        .transpose()?
+        .unwrap_or_default();
+    let reuse = args
+        .get("reuse")
+        .map(|value| value.as_bool().context("reuse must be a boolean"))
+        .transpose()?;
+    let reuse_original = reuse.unwrap_or_else(|| session.reuses_original(&profile, topic));
+    let context = args
+        .get("context")
+        .map(|value| value.as_bool().context("context must be a boolean"))
+        .transpose()?
+        .unwrap_or_else(|| {
+            citations.iter().any(|citation| citation.contains(':'))
+                && match mode {
+                    "original" => session.original_context_default(&profile, topic, reuse_original),
+                    "verify" => session.reuses_original(&profile, topic),
+                    _ => false,
+                }
+        });
+    ensure!(
+        reuse != Some(true) || matches!(mode, "proof" | "original" | "verify"),
+        "reuse requires proof, original, or verify mode"
+    );
+    let compact = args
+        .get("compact")
+        .map(|value| value.as_bool().context("compact must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let literal = args
+        .get("literal")
+        .map(|value| value.as_bool().context("literal must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let proof =
+        mode == "proof" && pins.is_empty() && citations.is_empty() && !context && !source_lines;
+    let explicit_ranges =
+        !citations.is_empty() && citations.iter().all(|citation| citation.contains(':'));
+    if compact || literal {
+        ensure!(
+            proof || matches!(mode, "original" | "verify"),
+            "proof layout requires proof, original, or verify mode"
+        );
+    }
+    let answer = if proof {
+        session.proof_with_layout(&profile, topic, reuse.unwrap_or(false), compact, literal)?
+    } else if mode == "verify" && !citations.is_empty() {
+        ensure!(
+            pins.is_empty() && !source_lines,
+            "citation checks accept explicit ranges and context"
+        );
+        session.verify_source_with_proof_check(&profile, topic, citations, context, cover_proof)?
+    } else if mode == "original" && explicit_ranges {
+        ensure!(
+            pins.is_empty() && !source_lines,
+            "source ranges accept explicit citations and context"
+        );
+        session.read_source_page(&profile, topic, citations, context, reuse_original)?
+    } else if mode == "original" && reuse_original {
+        ensure!(
+            pins.is_empty() && !source_lines,
+            "reuse accepts only original citations and context"
+        );
+        let citations = if citations.is_empty() {
+            vec!["cited".into()]
+        } else {
+            citations
+        };
+        session.read_source(&profile, topic, citations, context, None)?
+    } else {
+        research_relay::recover_topic(
+            &profile,
+            topic,
+            mode,
+            pins,
+            citations,
+            context,
+            source_lines,
+        )?
+    };
+    if structured {
+        let mut result = tool_text("Verified comparison in structuredContent.".into(), false);
+        result["structuredContent"] = serde_json::from_str(&answer)?;
+        Ok(result)
+    } else {
+        Ok(tool_text(answer, false))
+    }
+}
+
+fn source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
+    let profile =
+        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+    let args = args.as_object().context("arguments must be an object")?;
+    ensure!(
+        args.keys().all(|key| matches!(
+            key.as_str(),
+            "topic" | "citations" | "context" | "verify_only" | "page_offset" | "cursor"
+        )),
+        "unexpected source argument"
+    );
+    if let Some(cursor) = args.get("cursor") {
+        ensure!(args.len() == 1, "pass a source cursor by itself");
+        let cursor = cursor.as_str().context("cursor must be a string")?;
+        return Ok(tool_text(session.continue_source(&profile, cursor)?, false));
+    }
+    let topic = args
+        .get("topic")
+        .and_then(Value::as_str)
+        .context("topic must be a string")?;
+    let citations = citation_args(args)?;
+    let explicit_ranges =
+        !citations.is_empty() && citations.iter().all(|citation| citation.contains(':'));
+    let context = args
+        .get("context")
+        .map(|value| value.as_bool().context("context must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let verify_only = args
+        .get("verify_only")
+        .map(|value| value.as_bool().context("verify_only must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let page_offset = args
+        .get("page_offset")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .context("page_offset must be a nonnegative integer")
+        })
+        .transpose()?;
+    ensure!(
+        !verify_only || page_offset.is_none(),
+        "citation checks do not use page offsets"
+    );
+    let answer = if verify_only {
+        session.verify_source(&profile, topic, citations, context)?
+    } else if explicit_ranges && page_offset.is_none() {
+        session.read_source_page(&profile, topic, citations, context, true)?
+    } else {
+        session.read_source(&profile, topic, citations, context, page_offset)?
+    };
+    Ok(tool_text(answer, false))
+}
+
+fn find_source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
+    let profile =
+        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+    let args = args.as_object().context("arguments must be an object")?;
+    ensure!(
+        args.keys().all(|key| matches!(
+            key.as_str(),
+            "topic" | "terms" | "citations" | "context" | "radius" | "limit" | "reuse"
+        )),
+        "unexpected source search argument"
+    );
+    let topic = args
+        .get("topic")
+        .and_then(Value::as_str)
+        .context("topic must be a string")?;
+    let terms = args
+        .get("terms")
+        .and_then(Value::as_array)
+        .context("terms must be an array")?;
+    ensure!((1..=8).contains(&terms.len()), "select 1 to 8 search terms");
+    let terms = terms
+        .iter()
+        .map(|term| {
+            term.as_str()
+                .map(str::to_owned)
+                .context("term must be a string")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let context = args
+        .get("context")
+        .map(|value| value.as_bool().context("context must be a boolean"))
+        .transpose()?
+        .unwrap_or(false);
+    let count = |key, default| -> Result<usize> {
+        Ok(args
+            .get(key)
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .with_context(|| format!("{key} must be a nonnegative integer"))
+            })
+            .transpose()?
+            .unwrap_or(default))
+    };
+    let reuse = args
+        .get("reuse")
+        .map(|value| value.as_bool().context("reuse must be a boolean"))
+        .transpose()?
+        .unwrap_or_else(|| session.reuses_original(&profile, topic));
+    let answer = session.find_source(
+        &profile,
+        topic,
+        research_relay::SourceQuery {
+            terms,
+            citations: citation_args(args)?,
+            radius: count("radius", 1)?,
+            limit: count("limit", 2)?,
+            context,
+        },
+        reuse,
+    )?;
+    Ok(tool_text(answer, false))
+}
+
+fn experiment_tool(state: &Path, name: &str, args: &Value) -> Result<Value> {
+    let path = configured_path("RESEARCH_RELAY_EXPERIMENT_DB")
+        .or_else(|| configured_path("RESEARCH_RELAY_DB"))
+        .unwrap_or_else(|| state.join("research/evidence.sqlite3"));
+    let root = configured_path("RESEARCH_RELAY_ROOT")
+        .unwrap_or_else(|| PathBuf::from("."))
+        .canonicalize()?;
+    research_relay::mcp::call_tool(&path, &root, name, args)
+}
+
+fn capture(mut stream: impl Read) -> io::Result<(String, bool)> {
+    let mut retained = Vec::new();
+    (&mut stream)
+        .take(OUTPUT_LIMIT as u64 + 1)
+        .read_to_end(&mut retained)?;
+    let truncated = retained.len() > OUTPUT_LIMIT;
+    retained.truncate(OUTPUT_LIMIT);
+    io::copy(&mut stream, &mut io::sink())?;
+    Ok((String::from_utf8_lossy(&retained).into_owned(), truncated))
+}
+
+fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
+    let (_, group, operations) = TOOLS
+        .iter()
+        .find(|(tool, _, _)| *tool == name)
+        .context("unknown tool")?;
+    let arguments = args.as_object().context("arguments must be an object")?;
+    ensure!(
+        arguments
+            .keys()
+            .all(|key| key == "command" || key == "args"),
+        "unexpected argument"
+    );
+    let operation = args["command"]
+        .as_str()
+        .context("command must be a string")?;
+    ensure!(
+        operations.contains(&operation),
+        "unsupported MCP operation: {operation}"
+    );
+    let mut argv = Vec::new();
+    if let Some(supplied) = arguments.get("args") {
+        let supplied = supplied.as_array().context("args must be an array")?;
+        ensure!(supplied.len() <= 128, "too many arguments");
+        for item in supplied {
+            let item = item.as_str().context("each argument must be a string")?;
+            ensure!(item.len() <= 32 * 1024, "argument is too long");
+            argv.push(item);
+        }
+    }
+    if *group == "dispatch" && operation == "wait" {
+        let mut supplied = false;
+        for (index, arg) in argv.iter().enumerate() {
+            let timeout = if *arg == "--timeout-seconds" {
+                Some(
+                    *argv
+                        .get(index + 1)
+                        .context("--timeout-seconds needs a value")?,
+                )
+            } else {
+                arg.strip_prefix("--timeout-seconds=")
+            };
+            if let Some(timeout) = timeout {
+                supplied = true;
+                ensure!(
+                    timeout.parse::<u32>().is_ok_and(|seconds| seconds <= 30),
+                    "MCP wait permits 0 to 30 seconds"
+                );
+            }
+        }
+        if !supplied {
+            argv.extend(["--timeout-seconds", "30"]);
+        }
+    }
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("--state-dir")
+        .arg(state)
+        .arg(group)
+        .arg(operation)
+        .args(argv)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().context("stdout was not captured")?;
+    let stderr = child.stderr.take().context("stderr was not captured")?;
+    let (status, stdout, stderr) = thread::scope(|scope| -> Result<_> {
+        let stdout = scope.spawn(|| capture(stdout));
+        let stderr = scope.spawn(|| capture(stderr));
+        let status = child.wait()?;
+        let stdout = stdout
+            .join()
+            .map_err(|_| anyhow::anyhow!("stdout capture failed"))??;
+        let stderr = stderr
+            .join()
+            .map_err(|_| anyhow::anyhow!("stderr capture failed"))??;
+        Ok((status, stdout, stderr))
+    })?;
+    let output = json!({"exit_code":status.code(),"stdout":stdout.0,"stderr":stderr.0,"truncated":stdout.1||stderr.1});
+    Ok((output, !status.success()))
+}
+
+fn response(
+    state: &Path,
+    message: Value,
+    evidence_session: &mut research_relay::EvidenceSession,
+) -> Option<Value> {
+    let invalid = |id: Value, code: i32, error: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":error}});
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        return Some(invalid(Value::Null, -32600, "Invalid Request"));
+    };
+    let id = message.get("id")?.clone();
+    let result = match method {
+        "initialize" => {
+            let version = message["params"]["protocolVersion"]
+                .as_str()
+                .filter(|v| matches!(*v, "2024-11-05" | "2025-03-26" | "2025-06-18"))
+                .unwrap_or("2025-06-18");
+            json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
+                "serverInfo":{"name":"agent-toolkit","version":env!("CARGO_PKG_VERSION")}})
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({"tools":tool_list()}),
+        "tools/call" => {
+            let name = message["params"]["name"].as_str().unwrap_or_default();
+            let args = &message["params"]["arguments"];
+            let empty = json!({});
+            let args = if args.is_null() { &empty } else { args };
+            if goal_ledger::mcp::tool_definitions()
+                .iter()
+                .any(|tool| tool["name"] == name)
+            {
+                let path = configured_path("GOAL_LEDGER_DB")
+                    .unwrap_or_else(|| state.join("ledger/tasks.sqlite3"));
+                match goal_ledger::Ledger::open(&path) {
+                    Ok(mut ledger) => goal_ledger::mcp::call_tool(&mut ledger, name, args.clone()),
+                    Err(error) => tool_text(error.to_string(), true),
+                }
+            } else if name == "relay_evidence" {
+                evidence_tool(evidence_session, args)
+                    .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if name == "relay_read_source" {
+                source_tool(evidence_session, args)
+                    .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if name == "relay_find_source" {
+                find_source_tool(evidence_session, args)
+                    .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if name.starts_with("experiment_") {
+                let (value, failed) = match experiment_tool(state, name, args) {
+                    Ok(value) => (value, false),
+                    Err(error) => {
+                        let message: String = format!("{error:#}")
+                            .trim()
+                            .replace(['\r', '\n'], " ")
+                            .chars()
+                            .take(500)
+                            .collect();
+                        (json!({"error": message}), true)
+                    }
+                };
+                let mut reply = tool_text(value.to_string(), failed);
+                reply["structuredContent"] = value;
+                reply
+            } else {
+                let (value, error) = run_tool(state, name, args)
+                    .unwrap_or_else(|e| (json!({"error":e.to_string()}), true));
+                tool_text(value.to_string(), error)
+            }
+        }
+        _ => return Some(invalid(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+pub(crate) fn run(state: &Path) -> Result<()> {
+    let mut stdout = io::stdout().lock();
+    let mut stdin = io::BufReader::new(io::stdin().lock());
+    let mut evidence_session = research_relay::EvidenceSession::default();
+    loop {
+        let mut line = Vec::new();
+        if stdin
+            .by_ref()
+            .take(REQUEST_LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            break;
+        }
+        ensure!(line.len() <= REQUEST_LIMIT, "MCP request exceeds limit");
+        let reply = match serde_json::from_slice::<Value>(&line) {
+            Ok(message) => response(state, message, &mut evidence_session),
+            Err(_) => Some(
+                json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
+            ),
+        };
+        if let Some(reply) = reply {
+            writeln!(stdout, "{reply}")?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
