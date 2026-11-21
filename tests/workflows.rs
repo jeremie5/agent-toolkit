@@ -587,6 +587,17 @@ fn dispatcher_wait_keeps_native_ledger_reads_responsive_and_ordered() {
     use std::io::{BufRead, BufReader};
     use std::time::{Duration, Instant};
 
+    let python_available = Command::new("python3")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !python_available {
+        eprintln!("Skipping MCP concurrency fixture: python3 is unavailable");
+        return;
+    }
+
     let fixture = tempfile::tempdir().unwrap();
     let entered = fixture.path().join("dispatcher-wait-entered");
     let release = fixture.path().join("dispatcher-wait-release");
