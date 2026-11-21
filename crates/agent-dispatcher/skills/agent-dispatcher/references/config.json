@@ -1,0 +1,16 @@
+{
+  "budget": {
+    "cpu_millis": 1000,
+    "memory_bytes": 268435456,
+    "tasks": 64,
+    "disk_bytes": 67108864
+  },
+  "interactive_memory_reserve_bytes": 1073741824,
+  "disk_free_floor_bytes": 2147483648,
+  "disk_path": "/absolute/path/on/job-output-filesystem",
+  "max_parallel": 2,
+  "bypass_limit": 4,
+  "poll_seconds": 1,
+  "stop_grace_seconds": 3,
+  "execution_enabled": false
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Expire explicitly registered temporary directories
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/tmp-ttl daemon --interval 30
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target

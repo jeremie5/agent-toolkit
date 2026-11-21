@@ -1,0 +1,21 @@
+{
+  "label": "Already authorized bounded check",
+  "authorization_ref": "Replace with the existing task or human authorization reference",
+  "argv": ["/absolute/path/to/authorized/executable", "literal argument"],
+  "cwd": "/absolute/canonical/job/workspace",
+  "env": {"PATH": "/usr/bin:/bin"},
+  "estimate": {
+    "cpu_millis": 250,
+    "memory_bytes": 33554432,
+    "tasks": 8,
+    "disk_bytes": 16777216
+  },
+  "limits": {
+    "cpu_millis": 500,
+    "memory_bytes": 67108864,
+    "tasks": 16,
+    "disk_bytes": 33554432
+  },
+  "timeout_seconds": 60,
+  "exclusive_keys": ["workspace:example"]
+}
