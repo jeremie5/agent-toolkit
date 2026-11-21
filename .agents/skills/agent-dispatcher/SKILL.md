@@ -23,6 +23,12 @@ Admission reserves full hard limits, not estimates. CPU millicpus are quota unit
 Exclusive keys apply within one state only. Subtract external workloads from a new
 allocation and retain existing resource leases. Keep persistent state outside tmp-ttl.
 
+For jobs that also own external resources, `host_limits` can cap the native
+process below the total admitted `limits`. This requires a retained reservation.
+Admission charges the full allocation. The caller enforces the external caps
+and verifies external cleanup. All readers and runners sharing the state must
+support these fields before a job uses them.
+
 ## Submit and run
 
 Use [job.json](references/job.json) as the CLI JobSpec shape. Supply an existing
@@ -61,13 +67,13 @@ agent-dispatcher --state-dir /absolute/private/state run-job --once --request /p
 
 The request binds the target ID, namespace, stored request ID, complete existing
 `JobSpec` and `Config`, plus a finite Unix admission deadline. Use
-`dispatcher_run_exact_once` with the same bindings when MCP is available; see the
-[tool contract](../../docs/CODEX.md) for its fields. The caller independently
+`dispatcher_run_exact_once` with the same bindings when that tool is exposed; see the
+[tool contract](https://github.com/jeremie5/agent-toolkit/blob/main/crates/agent-dispatcher/docs/CODEX.md) for its fields. The caller independently
 authorizes the exact command, resources, and lifecycle; `authorization_ref` is
 metadata, not approval. If the exact target is held or the capability is unavailable,
 do not switch to queue-wide `run` or `dispatcher_run_once`.
 Even when ordinary selection would choose the target, exact mode holds if backfilling
-would change an earlier peer's bypass counter; see the [fairness rule](../../docs/DESIGN.md).
+would change an earlier peer's bypass counter; see the [fairness rule](https://github.com/jeremie5/agent-toolkit/blob/main/crates/agent-dispatcher/docs/DESIGN.md).
 
 Each call is one pass. A bound active target can continue guarded reconciliation and
 cleanup after the queued-admission deadline; keep finite custody and only the
@@ -82,13 +88,11 @@ stable `request_id`. The hold begins on admission and remains counted after
 terminal completion. Completion, ACK, cancellation, recovery, and `wait` do not
 release it. After independently verifying the exact job's ownership, closure,
 usage, and result evidence, use the exact CLI `release-reservation` command or
-`dispatcher_release_reservation_exact`; see the [typed request](../../docs/CODEX.md).
-If a release response is uncertain, inspect that job or retry the identical
-request. Do not create a new identity.
-Keep the external allocation reserved through acceptance and durable release.
-The exact release operation takes runner custody without waiting: drain the
-foreground coordinator after active cleanup and hand off custody before calling
-it. A pending terminal reservation is capacity, not a worker to restart.
+`dispatcher_release_reservation_exact`; see the [typed request](https://github.com/jeremie5/agent-toolkit/blob/main/crates/agent-dispatcher/docs/CODEX.md).
+Keep the external allocation reserved until acceptance and durable release.
+Exact release takes the registry writer lock while the foreground runner keeps
+custody. On writer contention or an uncertain reply, inspect the job and retry
+the identical release request as needed. Use the CLI when the MCP tool is absent.
 
 ## Consume completion
 
