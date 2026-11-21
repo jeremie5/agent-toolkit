@@ -2,6 +2,20 @@
 
 Agent Toolkit is a Rust workspace and a local CLI for agent job dispatch, request continuity, expiring scratch directories, and research evidence. It builds four library crates and one unified executable. Each crate also builds its own command for existing scripts.
 
+## Benchmarks
+
+**Recording an experiment.** In a one-variable pilot, the baseline stored a complete setup for each revision. Agent Toolkit stored the original setup once and recorded the variation against its parent. Both used the same run evidence. Recording the variation and result took **80.6% fewer tool-input tokens**. The stored setup data for the two revisions used **48.6% fewer bytes**.
+
+![Recording one variation and its result took 1,879 tokens with full records and 365 with linked revisions. Storing both setups took 8,938 and 4,597 bytes, respectively.](docs/benchmarks/experiment-records.png)
+
+**Finding evidence from a fresh session.** For each of two indexed topics, two fresh agents per workflow received the same open-ended question, access to the same original sources, and a lookup entry point. They received no attached brief. The baseline used the previous evidence lookup. Agent Toolkit returned verified excerpts and citations. All eight answers passed review for evidence and citations.
+
+![Returned evidence tokens per agent. Standby power: 3,639 and 4,452 with the previous lookup, 966 and 1,719 with Toolkit. Dispatcher cleanup: 3,378 and 2,694 with the previous lookup, 995 for both Toolkit agents.](docs/benchmarks/evidence-recovery.png)
+
+Each dot represents one agent, with coincident results marked × 2. In these two qualifying comparisons, the mean number of tokens returned by tools and shell commands fell by **66.8%** for the standby power decision and **67.2%** for Dispatcher cleanup. [Benchmark data (CSV)](docs/benchmarks/measurements.csv)
+
+## Getting started
+
 Build with Rust 1.88 or later and a platform C compiler for bundled SQLite.
 
 ```sh

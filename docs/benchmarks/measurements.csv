@@ -1,0 +1,13 @@
+task,unit,workflow,observation,value
+Record one variation and its result,Tool-input tokens,Full setup records,1,1879
+Record one variation and its result,Tool-input tokens,Linked revisions,1,365
+Store both experiment setups,Stored setup bytes,Full setup records,1,8938
+Store both experiment setups,Stored setup bytes,Linked revisions,1,4597
+Standby power decision,Returned evidence tokens,Previous lookup,1,3639
+Standby power decision,Returned evidence tokens,Previous lookup,2,4452
+Standby power decision,Returned evidence tokens,Toolkit proof lookup,1,966
+Standby power decision,Returned evidence tokens,Toolkit proof lookup,2,1719
+Dispatcher job cleanup,Returned evidence tokens,Previous lookup,1,3378
+Dispatcher job cleanup,Returned evidence tokens,Previous lookup,2,2694
+Dispatcher job cleanup,Returned evidence tokens,Toolkit proof lookup,1,995
+Dispatcher job cleanup,Returned evidence tokens,Toolkit proof lookup,2,995
