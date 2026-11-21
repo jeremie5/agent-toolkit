@@ -7,12 +7,11 @@ Build with Rust 1.88 or later and a platform C compiler for bundled SQLite.
 ```sh
 cargo build --locked
 cargo test --workspace --locked -- --test-threads=1
-python -B -m unittest discover -s compat/research-relay
 cargo run --locked -- --help
 cargo run --locked -- platform
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for validation and contribution guidance.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the Python test commands and contribution guidance.
 
 The following paths are relative to the toolkit state directory.
 
@@ -69,7 +68,7 @@ Reopen the exact comparison citations with `--original`. To inspect fewer lines,
 
 ## MCP
 
-Run the same executable with the `mcp` argument. For a Codex stdio configuration, use the absolute executable path and set the working directory or experiment source root to the project containing the evidence.
+See the [MCP setup and migration guide](docs/app-mcp.md) for a combined app registration, tool permissions, and component state paths. Run the same executable with the `mcp` argument. For a Codex stdio configuration, use the absolute executable path and set the working directory or experiment source root to the project containing the evidence.
 
 ```toml
 [mcp_servers.agent-toolkit]
@@ -120,4 +119,8 @@ On Linux, pass `daemon --hold-quarantine CLEANUP_PATH` to preserve an already re
 
 The Linux dispatcher requires a user systemd manager and supported cgroup controls for execution. Automatic scratch deletion requires the Linux backend's filesystem guarantees. Native CI is configured for all three operating systems.
 
-CI runs the Rust workspace tests on Linux, macOS, and Windows, and the Research Relay Python compatibility tests on Linux. The Goal Ledger desktop compaction scripts are separate integration checks: they require a compatible Codex CLI installation and use a local loopback fixture instead of a live model service. They are not part of the default CI run.
+CI runs the Rust workspace tests on Linux, macOS, and Windows, and the Python compatibility and SDK tests on Linux. The Goal Ledger desktop compaction scripts are separate integration checks: they require a compatible Codex CLI installation and use a local loopback fixture instead of a live model service. They are not part of the default CI run.
+
+## License
+
+The workspace is MIT licensed; see [LICENSE](LICENSE). The `agent-dispatcher` and `goal-ledger` crates retain their original MIT copyright notices in their crate-specific `LICENSE` files.

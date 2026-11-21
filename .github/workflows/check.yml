@@ -24,12 +24,25 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked -- --test-threads=1
 
-  research-relay-compat:
+  python-compatibility:
+    name: Python compatibility suites
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88.0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Build Dispatcher CLI for SDK integration tests
+        run: cargo build --locked -p agent-dispatcher
+      - name: Install pinned Dispatcher SDK requirements
+        run: python3 -m pip install -r crates/agent-dispatcher/integrations/codex/requirements.txt
+      - name: Run dispatcher HTTP bridge tests
+        run: python3 -B -m unittest discover -s compat -p 'test_*.py'
       - name: Run compatibility tests
-        run: python -B -m unittest discover -s compat/research-relay
+        run: python3 -B -m unittest discover -s compat/research-relay
+      - name: Run Dispatcher SDK tests
+        env:
+          AGENT_DISPATCHER_TEST_BINARY: ${{ github.workspace }}/target/debug/agent-dispatcher
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B -m unittest discover -s crates/agent-dispatcher/integrations/codex -p 'test_*.py' -v
