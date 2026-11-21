@@ -275,6 +275,7 @@ fn discovery_command() -> Result<Command> {
     command
         .arg("-B")
         .arg(script)
+        .env_remove("AGENT_DISPATCHER_AUTHORIZATION")
         .arg("--profile")
         .arg(profile)
         .arg("--relay")
@@ -290,6 +291,7 @@ fn discovery_tool_definition() -> Result<Value> {
         .arg("-B")
         .arg(adapter_path("RESEARCH_RELAY_DISCOVERY_SCRIPT")?)
         .arg("--describe")
+        .env_remove("AGENT_DISPATCHER_AUTHORIZATION")
         .stdin(Stdio::null());
     let output = command.output()?;
     ensure!(
@@ -713,6 +715,7 @@ fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .env_remove("AGENT_DISPATCHER_AUTHORIZATION")
         .spawn()?;
     let stdout = child.stdout.take().context("stdout was not captured")?;
     let stderr = child.stderr.take().context("stderr was not captured")?;

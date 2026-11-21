@@ -5,7 +5,7 @@ description: Queue and supervise already authorized local Linux jobs with agent-
 
 # Agent dispatcher
 
-Use the `agent-dispatcher` MCP tools when available; the equivalent CLI is
+Use the typed `dispatcher_*` tools on Agent Toolkit or the standalone Dispatcher service. The equivalent CLI is
 `agent-dispatcher --state-dir /absolute/private/state COMMAND`. Run `dispatcher_doctor`
 before new host setup. Every queue operation takes an explicit absolute state path.
 

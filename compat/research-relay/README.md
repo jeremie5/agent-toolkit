@@ -39,7 +39,7 @@ A reader profile can add pinned context to an older finding with an optional `re
 
 An optional `reader.sections.json` next to `reader.json` groups evidence by comparison or condition in compact mode. Under each finding ID, map section headings to objects whose keys are existing pin locators and whose values are short display labels. Relay reads the values from the original pins, prints source citations alongside them, and includes ungrouped pins at the end. The profile, pin numbers, and original-source view are unchanged.
 
-Use `mode="comparison"` or `--comparison` for an archived minimum-response comparison. A sibling `reader.comparisons.json` maps finding IDs to named source snapshots, matched controls, a floor, and case selectors. Relay recalculates pass/fail from the saved numeric evidence and checks bracket order against both saved endpoint responses. Optional recorded input links tie snapshots to the SHA-256 declarations in their reports. Relay returns the checks, original line citations, and the finding's pinned decision and scope. See the [C907 comparison definition](../research/continuity-release/reader-5w-verify.comparisons.json).
+Use `mode="comparison"` or `--comparison` for an archived minimum-response comparison. A sibling `reader.comparisons.json` maps finding IDs to named source snapshots, matched controls, a floor, and case selectors. Relay recalculates pass/fail from the saved numeric evidence and checks bracket order against both saved endpoint responses. Optional recorded input links tie snapshots to the SHA-256 declarations in their reports. Relay returns the checks, original line citations, and the finding's pinned decision and scope. Keep comparison definitions beside the reader profile so their paths remain relative to that project.
 
 Set `source_command: true` or add `--source-command` to include a Bash command for the cited controls, outcomes, decision and scope lines. Relay derives the command from the checked selectors and merges overlapping ranges. The shell reads current original files and archives. The lookup verifies source digests before returning the command. Set `source_witnesses: true` or pass `--source-witnesses` to include the numbered lines from the verified snapshots in the same response.
 
@@ -122,7 +122,7 @@ Keep the database with the project's durable evidence. Keep the underlying sourc
 
 Writers use SQLite transactions. Reusing an entry ID with identical arguments and evidence is idempotent. Conflicting content requires a new ID. A decision receipt belongs to one reader and one finding. Concurrent readers have independent inboxes. Job IDs and user-request IDs can be recorded alongside experiment settings when relevant. Existing execution queues and request tracking can continue using their own IDs.
 
-Run `python3 -B -m unittest discover -s /path/to/research-relay -p 'test_*.py'` to exercise the CLI through real subprocesses.
+Run `python3 -B -m unittest discover -s /path/to/research-relay -p 'test_*.py'` to exercise the CLI through real subprocesses. The tests use temporary databases and synthetic source files; no external project evidence is required.
 
 ## Experiment revisions
 
@@ -145,4 +145,4 @@ codex mcp add research-relay-experiments -- /usr/bin/python3 -B /path/to/experim
 
 A rebase checks edited keys and every required inherited value before replay. A conflicting step blocks its descendants. A step with verified evidence for the exact reconstructed setup reports `evidence_available`. Other replayable steps report `rerun`, with stale evidence identified separately. Outcomes stay on their original revisions. The tool reports evidence for the declared setup, so record every input that can affect interpretation before relying on a match.
 
-Existing agents can invoke the same handlers by piping one argument object to `experiment_mcp.py --db PATH --root PATH --call TOOL`. For example, `experiment_heads` accepts `{}`. The [ring pilot](../research/continuity-release/ring-lineage-pilot.json) exercises a real archived variation, exact-evidence reuse on a 30 mm variant, a new geometry that needs a rerun, and a changed material assumption that conflicts.
+Existing agents can invoke the same handlers by piping one argument object to `experiment_mcp.py --db PATH --root PATH --call TOOL`. For example, `experiment_heads` accepts `{}`. Use synthetic source files to check exact-evidence reuse, changed-input reruns, and conflicting assumptions without depending on a particular project's archive.
