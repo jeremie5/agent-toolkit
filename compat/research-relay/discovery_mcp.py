@@ -297,17 +297,28 @@ def _read_direct_arguments():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", required=True, help="reader profile JSON")
-    parser.add_argument("--relay", required=True, help="installed research-relay CLI alias")
-    parser.add_argument("--recover", required=True, help="installed research-relay-recover CLI alias")
-    parser.add_argument("--call", action="store_true", help="read tool arguments as JSON from stdin")
+    parser.add_argument("--profile", help="reader profile JSON")
+    parser.add_argument("--relay", help="installed research-relay CLI alias")
+    parser.add_argument("--recover", help="installed research-relay-recover CLI alias")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--call", action="store_true", help="read tool arguments as JSON from stdin")
+    mode.add_argument("--mcp-result", action="store_true", help="return the MCP tool result for one JSON argument object")
+    mode.add_argument("--describe", action="store_true", help="print the tool definition as JSON")
     args = parser.parse_args(argv)
+    if args.describe:
+        print(_compact_json(TOOLS[0]))
+        return 0
+    if not (args.profile and args.relay and args.recover):
+        parser.error("--profile, --relay and --recover are required")
 
     try:
         profile_path = _profile_path(args.profile)
         relay_path = _absolute_alias(args.relay, "--relay")
         recover_path = _absolute_alias(args.recover, "--recover")
         invoke = _invoke_factory(profile_path, relay_path, recover_path)
+        if args.mcp_result:
+            print(_compact_json(_encode(invoke(TOOL_NAME, _read_direct_arguments()))))
+            return 0
         if args.call:
             payload = invoke(TOOL_NAME, _read_direct_arguments())
             sys.stdout.write(payload if isinstance(payload, str) else _compact_json(payload) + "\n")
@@ -316,7 +327,9 @@ def main(argv=None):
         return serve_toolset(TOOLS, invoke, encode=_encode, server_name="research-relay-discovery")
     except Exception as exc:
         message = str(exc).strip().replace("\r", " ").replace("\n", " ") or type(exc).__name__
-        if args.call:
+        if args.mcp_result:
+            print(_compact_json(_encode(message[:500], is_error=True)))
+        elif args.call:
             sys.stdout.write(_compact_json({"error": message[:500]}) + "\n")
             sys.stdout.flush()
         else:

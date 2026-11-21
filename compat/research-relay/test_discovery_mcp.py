@@ -46,6 +46,16 @@ class EvidenceMCP(unittest.TestCase):
         return {"id": number, "method": "tools/call", "params": {"name": "relay_evidence",
                 "arguments": {"topic": "low-line", **arguments}}}
 
+    def test_one_shot_bridge_preserves_mcp_contract(self):
+        request = self.call(2, mode="verify")
+        replies = self.run_requests([{"id": 1, "method": "tools/list"}, request])
+        description = subprocess.check_output([sys.executable, "-B", HERE / "discovery_mcp.py",
+                                               "--describe"], text=True, timeout=30)
+        self.assertEqual(json.loads(description), replies[1]["result"]["tools"][0])
+        output = subprocess.check_output([*self.argv, "--mcp-result"], env=self.env, text=True,
+                                         input=json.dumps(request["params"]["arguments"]), timeout=30)
+        self.assertEqual(json.loads(output), replies[2]["result"])
+
     def pin_map(self):
         result = self.run_requests([self.call(1, mode="evidence")])[1]["result"]
         self.assertFalse(result["isError"])
