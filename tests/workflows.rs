@@ -681,13 +681,47 @@ else:
     input.flush().unwrap();
     let list = read_reply(&mut output);
     assert_eq!(list["id"], 1);
-    assert!(
-        list["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "dispatcher_wait")
+    let tool_names: Vec<String> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    let mut unique_names = tool_names.clone();
+    unique_names.sort();
+    unique_names.dedup();
+    assert_eq!(
+        tool_names.len(),
+        unique_names.len(),
+        "duplicate MCP tool name"
     );
+    let dispatcher_names: Vec<&str> = tool_names
+        .iter()
+        .filter(|name| name.starts_with("dispatcher_"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        dispatcher_names,
+        [
+            "dispatcher_doctor",
+            "dispatcher_init",
+            "dispatcher_status",
+            "dispatcher_submit",
+            "dispatcher_wait",
+            "dispatcher_ack",
+            "dispatcher_cancel",
+            "dispatcher_run_once",
+            "dispatcher_reconcile",
+            "dispatcher_logs",
+            "dispatcher_usage",
+        ]
+    );
+    assert!(!tool_names.iter().any(|name| {
+        matches!(
+            name.as_str(),
+            "dispatcher_run_exact_once" | "dispatcher_release_reservation_exact"
+        )
+    }));
 
     for (id, session_id) in [(2, "idle-first"), (3, "idle-second")] {
         writeln!(
