@@ -68,11 +68,17 @@ refuses leases whose deletion has already started.
 On Linux, state defaults to `$XDG_STATE_HOME/tmp-ttl` or
 `~/.local/state/tmp-ttl`; the default scratch container is `STATE/workspaces`.
 `--state-dir PATH` or `TMP_TTL_STATE_DIR` selects an isolated registry, and the
-daemon must use the same state directory as its clients. Registry operations use
-an exclusive advisory lock and an atomically replaced, fsynced JSON file.
-Clients work while the daemon is stopped. Cleanup holds the registry lock for its
-sweep, so commands can wait during deletion of a large tree. Invalid registry
-JSON stops cleanup and is never silently replaced.
+daemon must use the same state directory as its clients. Writers hold an exclusive
+advisory lock, sync the complete JSON file to disk, then publish it by atomic
+rename. Cleanup holds that lock during a sweep. Clients also work while the
+daemon is stopped.
+
+On all platforms, `list` reads the last published snapshot. It works in a
+read-only sandbox, including while a writer holds the lock. During a Linux
+sweep, a lease can show its quarantine path until cleanup finishes and the
+daemon publishes its removal.
+An uninitialized registry returns `[]` and creates no files. An unreadable or
+malformed registry returns an error.
 
 Cleanup checks device/inode identity and a random `.tmp-ttl-lease` marker. It
 journals a same-parent quarantine rename before deleting, then revalidates the

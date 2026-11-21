@@ -125,12 +125,15 @@ fn token() -> Result<String> {
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn private_dir(path: &Path) -> Result<()> {
+fn private_dir(path: &Path) -> Result<File> {
     fsops::absolute(path)?;
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    open_private_dir(path)
+}
+fn open_private_dir(path: &Path) -> Result<File> {
     let dir = fsops::dir(path)?;
     fsops::owned(&dir)?;
     ensure!(
@@ -138,11 +141,36 @@ fn private_dir(path: &Path) -> Result<()> {
         "{} must have mode 0700",
         path.display()
     );
-    Ok(())
+    Ok(dir)
+}
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+impl Registry {
+    fn read(dir: &File) -> Result<Self> {
+        let file = match fsops::open_at(
+            dir.as_raw_fd(),
+            Path::new("registry.json"),
+            libc::O_RDONLY | libc::O_NONBLOCK,
+            0,
+            false,
+        ) {
+            Ok(file) => file,
+            Err(error) if is_not_found(&error) => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        ensure!(
+            file.metadata()?.is_file(),
+            "registry must be a regular file"
+        );
+        serde_json::from_reader(file).context("invalid registry: refusing cleanup")
+    }
 }
 impl Store {
     fn open(path: PathBuf) -> Result<Self> {
-        private_dir(&path)?;
+        let dir = private_dir(&path)?;
         let lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -152,15 +180,7 @@ impl Store {
             .custom_flags(libc::O_NOFOLLOW)
             .open(path.join("registry.lock"))?;
         lock.lock_exclusive()?;
-        let registry = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path.join("registry.json"))
-        {
-            Ok(f) => serde_json::from_reader(f).context("invalid registry: refusing cleanup")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
-            Err(e) => return Err(e.into()),
-        };
+        let registry = Registry::read(&dir)?;
         Ok(Self {
             path,
             _lock: lock,
@@ -444,6 +464,15 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
             })
             .join("tmp-ttl")
     });
+    if matches!(cli.command, Command::List) {
+        // Writers publish with rename; this descriptor sees one complete snapshot.
+        let registry = match open_private_dir(&state) {
+            Ok(dir) => Registry::read(&dir)?,
+            Err(error) if is_not_found(&error) => Registry::default(),
+            Err(error) => return Err(error),
+        };
+        return print_json(&registry.entries);
+    }
     if let Command::Daemon {
         interval,
         ref hold_quarantine,
@@ -578,7 +607,6 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
             store.registry.entries.remove(i);
             store.save()?;
         }
-        Command::List => print_json(&store.registry.entries)?,
         Command::Sweep { dry_run } => {
             let report = sweep(&mut store, dry_run, &[])?;
             let failed = report.iter().any(|r| r.status == "blocked");
@@ -588,7 +616,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
                 "some expired directories could not be safely removed"
             );
         }
-        Command::Daemon { .. } => unreachable!(),
+        Command::List | Command::Daemon { .. } => unreachable!(),
     }
     Ok(())
 }

@@ -1,9 +1,13 @@
 ---
 name: tmp-ttl
-description: Create and register temporary task folders with automatic expiry through the local tmp-ttl daemon. Use when creating scratch files, downloads, build output, browser artifacts, or other disposable agent work.
+description: Inspect existing temporary leases, including from a read-only sandbox, or register scratch files, downloads, build output, and other disposable task folders for expiry.
 ---
 
 # Temporary folders with expiry
+
+To inspect existing leases, run `"$HOME/.local/bin/tmp-ttl" list`. It reads the
+last published snapshot in a read-only sandbox. An empty array means no leases
+were recorded in that registry.
 
 Use `$HOME/.local/bin/tmp-ttl` to create a registered task folder **before writing disposable files**:
 
@@ -19,7 +23,7 @@ The daemon deletes the entire registered directory after the deadline, regardles
 "$HOME/.local/bin/tmp-ttl" renew "$task_tmp" --ttl 24h
 ```
 
-Supported TTLs are positive integers ending in `s`, `m`, `h`, or `d`. The default for `create` is 24 hours. A successful create/register is durable even if the agent crashes. Check `systemctl --user is-active tmp-ttl.service` once per task; if inactive, start it with `systemctl --user start tmp-ttl.service`. If unavailable, report that automatic cleanup is not running; do not assume registration alone runs cleanup.
+Supported TTLs are positive integers ending in `s`, `m`, `h`, or `d`. The default for `create` is 24 hours. A successful create/register is durable even if the agent crashes. When relying on automatic cleanup, check `systemctl --user is-active tmp-ttl.service` once per task; if inactive, start it with `systemctl --user start tmp-ttl.service`. If unavailable, report that automatic cleanup is not running; do not assume registration alone runs cleanup.
 
 For a tool that requires a specific location, allow a dedicated temporary container, then register only the task subdirectory immediately after creating it:
 

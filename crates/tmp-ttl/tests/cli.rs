@@ -546,7 +546,14 @@ fn daemon_sweeps_expired_entries_and_preserves_an_explicit_quarantine() {
         .expect("start tmp-ttl daemon");
     let mut daemon = DaemonGuard(child);
     let timeout = Instant::now() + Duration::from_secs(8);
-    while path.exists() && Instant::now() < timeout {
+    // The directory moves to quarantine before the daemon publishes lease removal.
+    while Instant::now() < timeout
+        && list(&state)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["path"].as_str() == path.to_str())
+    {
         if let Some(status) = daemon.try_wait().expect("poll daemon") {
             panic!("daemon exited before cleanup: {status}");
         }

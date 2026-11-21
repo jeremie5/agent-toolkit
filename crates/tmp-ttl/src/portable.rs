@@ -157,6 +157,63 @@ fn ensure_regular_file(path: &Path) -> Result<()> {
     }
 }
 
+fn read_registry(path: &Path) -> Result<Registry> {
+    ensure_regular_file(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    set_no_follow(&mut options);
+    match options.open(path) {
+        Ok(file) => {
+            let registry: Registry = serde_json::from_reader(file)
+                .context("invalid portable registry: refusing to change state")?;
+            ensure!(
+                registry.format.as_deref() == Some("tmp-ttl-portable-v1"),
+                "registry format is not tmp-ttl-portable-v1"
+            );
+            Ok(registry)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Registry {
+            format: Some("tmp-ttl-portable-v1".to_owned()),
+            ..Registry::default()
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn validate_state_directory_metadata(_path: &Path, metadata: &fs::Metadata) -> Result<()> {
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "state path must be a real directory"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o077 == 0,
+            "state directory {} must have mode 0700",
+            _path.display()
+        );
+    }
+    Ok(())
+}
+
+fn list_snapshot(state_dir: &Path) -> Result<Vec<Entry>> {
+    ensure!(
+        state_dir.is_absolute(),
+        "state directory path must be absolute"
+    );
+    let metadata = match fs::symlink_metadata(state_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    validate_state_directory_metadata(state_dir, &metadata)?;
+
+    // Writers publish complete registries with atomic replacement, so listing needs no lock.
+    let state_dir = fs::canonicalize(state_dir)?;
+    Ok(read_registry(&state_dir.join(REGISTRY_FILE))?.entries)
+}
+
 impl Store {
     fn open(path: PathBuf) -> Result<Self> {
         ensure!(path.is_absolute(), "state directory path must be absolute");
@@ -179,28 +236,7 @@ impl Store {
         );
         FileExt::lock_exclusive(&lock)?;
 
-        let registry_path = path.join(REGISTRY_FILE);
-        ensure_regular_file(&registry_path)?;
-        let mut registry_options = OpenOptions::new();
-        registry_options.read(true);
-        set_no_follow(&mut registry_options);
-        let registry = match registry_options.open(registry_path) {
-            Ok(file) => {
-                let mut registry: Registry = serde_json::from_reader(file)
-                    .context("invalid portable registry: refusing to change state")?;
-                ensure!(
-                    registry.format.as_deref() == Some("tmp-ttl-portable-v1"),
-                    "registry format is not tmp-ttl-portable-v1"
-                );
-                registry.format = Some("tmp-ttl-portable-v1".to_owned());
-                registry
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Registry {
-                format: Some("tmp-ttl-portable-v1".to_owned()),
-                ..Registry::default()
-            },
-            Err(error) => return Err(error.into()),
-        };
+        let registry = read_registry(&path.join(REGISTRY_FILE))?;
         Ok(Self {
             path,
             _lock: lock,
@@ -371,17 +407,7 @@ fn ensure_state_directory(path: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            ensure!(
-                metadata.is_dir() && !metadata.file_type().is_symlink(),
-                "state path must be a real directory"
-            );
-            ensure!(
-                metadata.permissions().mode() & 0o077 == 0,
-                "state directory {} must have mode 0700",
-                path.display()
-            );
-        }
+        Ok(metadata) => validate_state_directory_metadata(path, &metadata)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true).mode(0o700).create(path)?;
@@ -403,11 +429,7 @@ fn ensure_state_directory(path: &Path) -> Result<()> {
 fn ensure_state_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(path)?;
     let metadata = fs::symlink_metadata(path)?;
-    ensure!(
-        metadata.is_dir() && !metadata.file_type().is_symlink(),
-        "state path must be a real directory"
-    );
-    Ok(())
+    validate_state_directory_metadata(path, &metadata)
 }
 
 #[cfg(unix)]
@@ -496,6 +518,9 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         Some(path) => path,
         None => default_state_dir()?,
     };
+    if matches!(&cli.command, Command::List) {
+        return emit_json(&list_snapshot(&state)?);
+    }
     let mut store = Store::open(state)?;
     match cli.command {
         Command::AllowRoot { path } => println!("{}", store.allow_root(&path)?.display()),
@@ -536,7 +561,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<()> {
         }
         Command::Renew { path, ttl } => store.renew(&path, deadline(&ttl)?)?,
         Command::Forget { path } => store.forget(&path)?,
-        Command::List => emit_json(&store.registry.entries)?,
+        Command::List => unreachable!(),
         Command::Sweep { .. } | Command::Daemon { .. } => unreachable!(),
     }
     Ok(())
@@ -613,6 +638,41 @@ mod tests {
         let store = Store::open(state)?;
         assert_eq!(store.registry.entries.len(), 1);
         Ok(store.registry.entries[0].clone())
+    }
+
+    #[test]
+    fn portable_list_rejects_corrupt_or_incompatible_registries() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cases: [(&str, &[u8], &str); 2] = [
+            (
+                "corrupt",
+                b"{ this is not valid JSON",
+                "invalid portable registry",
+            ),
+            (
+                "incompatible",
+                br#"{"format":"another-format","roots":[],"entries":[]}"#,
+                "registry format is not tmp-ttl-portable-v1",
+            ),
+        ];
+        for (name, contents, expected_error) in cases {
+            let state = temp.path().join(name);
+            fs::create_dir(&state)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
+            }
+            fs::write(state.join(REGISTRY_FILE), contents)?;
+
+            let error = run_command(&state, &words(&["list"]))
+                .expect_err("portable list must reject invalid registry data");
+            assert!(format!("{error:#}").contains(expected_error));
+            assert_eq!(fs::read(state.join(REGISTRY_FILE))?, contents);
+            assert!(!state.join(super::LOCK_FILE).exists());
+            assert!(!state.join(super::STAGING_FILE).exists());
+        }
+        Ok(())
     }
 
     #[test]
