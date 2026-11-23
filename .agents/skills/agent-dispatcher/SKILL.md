@@ -1,6 +1,6 @@
 ---
 name: agent-dispatcher
-description: Queue and supervise already authorized local Linux jobs with agent-dispatcher resource budgets, exclusive keys, reconnectable completion, and verified process cleanup. Use for dispatcher setup or bounded concurrent builds and checks routed through this queue.
+description: Run substantial agent builds, test suites, simulations, and QA on Linux through Dispatcher with resource limits, reconnectable completion, and verified cleanup.
 ---
 
 # Agent dispatcher
@@ -9,9 +9,16 @@ Use the typed `dispatcher_*` tools on Agent Toolkit or the standalone Dispatcher
 `agent-dispatcher --state-dir /absolute/private/state COMMAND`. Run `dispatcher_doctor`
 before new host setup. Every queue operation takes an explicit absolute state path.
 
+Submit the outer command that starts the expensive work, including an npm
+script, a test runner, or a release coordinator. Its native children inherit
+the job's cgroup. Starting that command in a desktop shell charges the work
+to the desktop. A hand-made systemd scope can cap a process but bypasses the
+queue's admission and reservations.
+
 ## Resource allocation and state
 
-Inspect existing state and its current runner before submitting. Use its installed
+Inspect existing state with `agent-dispatcher --state-dir "$state" status --unfinished`
+and check whether its standing runner is active. Use its installed
 binary and state version consistently. Do not migrate, reset, or replace an active
 state. For a new state, use `dispatcher_init` with the full operator-allocated config
 from [config.json](references/config.json). Resolve its disk_path and resource values
@@ -39,6 +46,9 @@ Put disposable outputs in a task-owned lease that outlives execution and recover
 
 Submit with a stable request_id. If its response is lost, submit the identical spec
 with the same key to retrieve the original ID; do not invent another request key.
+On a standing lane, submit and wait for that job. For an owner-driven lane,
+use the authorized runner or the exact-target operation below. If capacity
+is unavailable, keep the same job ID while resolving admission.
 Submission only queues. `dispatcher_run_once` explicitly admits compatible jobs and
 reconciles them; it can start multiple queued jobs. Keep the allocated lane and
 runner custody while active work still needs cleanup. An opted-in retained
