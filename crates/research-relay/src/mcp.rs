@@ -106,11 +106,12 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool(
             "experiment_save",
-            "Save ordered setup variants, optional measured results, and one cited decision with a next measurement for its stated limits.",
+            "Save ordered setup variants with optional results, or save a cited source draft directly without a variant.",
             json!({
                 "base": {"type":["string","null"], "maxLength":MAX_STRING_LENGTH, "description":"Exact parent revision from discovery. Each variant inherits its setup and supplies only changed settings."},
                 "variants": {
-                    "type":"array", "minItems":1, "maxItems":8,
+                    "type":"array", "minItems":0, "maxItems":8,
+                    "description":"Use an empty array to save a draft patch without creating a new experiment revision.",
                     "items": {
                         "type":"object", "additionalProperties":false, "required":["set"],
                         "properties": {
@@ -136,8 +137,9 @@ pub fn tool_definitions() -> Vec<Value> {
                     "required":["summary","limits","next_check","evidence"],
                     "properties": {
                         "summary": string_schema(),
+                        "draft_patch": {"type":"string","minLength":1,"maxLength":MAX_STRING_LENGTH,"description":"Optional project-relative .patch file holding an unapplied Git diff. The decision records the file digest. Resume can hand off the verified patch path for a Git applicability check."},
                         "limits": {"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Measured conditions and the most important gap for adoption."},
-                        "next_check": {"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Smallest check that closes an adoption gap. State the changed condition, inherited constraints and controls that still apply, and measurable pass criteria for the combined setup. Include what must pass before advancing. When transfer from fixtures or models is the gap, use a representative input or operating condition."},
+                        "next_check": {"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Smallest check that closes an adoption gap. State the changed condition, inherited constraints and controls that still apply, and measurable pass criteria for the combined setup. For a draft patch, give the exact runnable check and cite any separate check script in evidence as path#file. When transfer from fixtures or models is the gap, use a representative input or operating condition."},
                         "evidence": {
                             "type":"array", "maxItems":16,
                             "description":"Source state checks whether the pinned bytes still match; it does not assess whether a fact supports a claim.",
@@ -291,10 +293,7 @@ fn save_input(arguments: &Value) -> Result<lineage::SaveInput> {
         .get("variants")
         .and_then(Value::as_array)
         .context("variants must be an array")?;
-    ensure!(
-        (1..=8).contains(&values.len()),
-        "variants must contain 1 to 8 items"
-    );
+    ensure!(values.len() <= 8, "variants must contain at most 8 items");
     let mut variants = Vec::with_capacity(values.len());
     for (index, value) in values.iter().enumerate() {
         let fields = object(value, &format!("variants[{index}]"))?;
@@ -399,7 +398,7 @@ fn save_input(arguments: &Value) -> Result<lineage::SaveInput> {
                 fields.keys().all(|key| {
                     matches!(
                         key.as_str(),
-                        "summary" | "limits" | "next_check" | "evidence"
+                        "summary" | "limits" | "next_check" | "evidence" | "draft_patch"
                     )
                 }),
                 "unexpected decision argument"
@@ -430,7 +429,14 @@ fn save_input(arguments: &Value) -> Result<lineage::SaveInput> {
                 evidence.len() <= 16,
                 "decision evidence has more than 16 refs"
             );
-            let mut total_text_bytes = summary.len() + limits.len() + next_check.len();
+            let draft_patch = fields
+                .get("draft_patch")
+                .map(|value| string(value, "draft patch"))
+                .transpose()?;
+            let mut total_text_bytes = summary.len()
+                + limits.len()
+                + next_check.len()
+                + draft_patch.as_ref().map_or(0, String::len);
             let evidence = evidence
                 .iter()
                 .enumerate()
@@ -463,6 +469,8 @@ fn save_input(arguments: &Value) -> Result<lineage::SaveInput> {
                 limits,
                 next_check,
                 evidence,
+                draft_patch,
+                expected_draft_sha256: None,
             })
         })
         .transpose()?;
@@ -690,6 +698,21 @@ fn paths(db_arg: &Path, root_arg: &Path, create_parent: bool) -> Result<(PathBuf
     Ok((db, root))
 }
 
+pub(crate) fn save(
+    db_path: &Path,
+    source_root: &Path,
+    arguments: &Value,
+    expected_draft_sha256: Option<String>,
+) -> Result<Value> {
+    let mut input = save_input(arguments)?;
+    if let Some(decision) = &mut input.decision {
+        decision.expected_draft_sha256 = expected_draft_sha256;
+    }
+    let (db_path, root) = paths(db_path, source_root, true)?;
+    let mut db = connect(&db_path, true)?;
+    lineage::save(&mut db, &root, input)
+}
+
 /// Validate and execute one named tool against the configured experiment store.
 pub fn call_tool(
     db_path: &Path,
@@ -698,10 +721,7 @@ pub fn call_tool(
     arguments: &Value,
 ) -> Result<Value> {
     if name == "experiment_save" {
-        let input = save_input(arguments)?;
-        let (db_path, root) = paths(db_path, source_root, true)?;
-        let mut db = connect(&db_path, true)?;
-        return lineage::save(&mut db, &root, input);
+        return save(db_path, source_root, arguments, None);
     }
     let arguments = validate_arguments(name, arguments)?;
     let command = command(name, &arguments)?;

@@ -59,6 +59,18 @@ The server publishes Goal Ledger's named tools and the `experiment_*` operations
 
 Run the server with `agent-toolkit --project PROJECT mcp` to select an isolated project store. Start a fresh question with `relay_discover` and the full question. It checks original evidence from indexed findings, shows measured revisions with their inherited setup, and includes recent saved decision claims and short originals for cited files outside the index excerpts. Source status checks whether the cited bytes still match. Cite the original paths and line ranges from the reply. Supply exact IDs in `findings` for a narrower follow-up. Use the original project files for evidence outside the index.
 
+When continuing the latest saved change, call `relay_discover` with `mode: "resume"` and the current task as `question`. Resume mode puts the decision first and returns bounded, contiguous copies of its verified line ranges with their original indentation. Save focused citations that cover the edit anchor and the relevant test so the next agent can use those ranges directly. Open missing context as needed for the change and run the proposed checks. Resume mode falls back to evidence discovery when there is no saved decision.
+
+To open the same verified handoff from a shell, run `agent-toolkit --project ROOT research resume` with the state directory used to save the decision.
+
+To apply a verified draft from the Git worktree root, add `--apply`. Toolkit verifies the saved evidence and submits the same checked patch bytes to Git. The command reports the saved verification for the agent to run separately. Use plain `resume` to inspect evidence if the draft is stale or Git rejects it.
+
+For a source draft that needs no new experiment revision, send `experiment_save` an empty `variants` array and a decision with `draft_patch`. Set `base` to link the decision to an existing revision. From a shell, pass the same decision object as JSON on standard input to `agent-toolkit --project ROOT research save-draft`. The shell command accepts `--base REVISION` for the same link.
+
+For an existing unapplied patch, `save-draft --patch draft.patch --summary 'Change' --coverage 'Focused check passed' --check 'python3 check.py' --check-file check.py --ref 'source.py#L12-L18'` checks applicability and saves the handoff. `--check-file` pins the entire script. Omit it for a check that uses existing project files. Repeat `--ref` for any other relevant source spans.
+
+An implementation handoff can set `decision.draft_patch` in `experiment_save` to a project-relative `.patch` file containing an unapplied Git diff. The decision pins the whole file by digest. When the patch and its cited source still match, resume returns the verified path and the saved check. In `decision.next_check`, give the runnable command and what must pass. If the command uses a temporary validation script, cite it as `path/to/check.py#file` in `decision.evidence`. The `#file` selector pins the full UTF-8 file, up to 64 KiB. Use `decision.limits` to record the checks already run and what they covered. Run `git apply --check` before applying the candidate, then run the saved check. Resume continues to show verified source ranges when the patch is unavailable or a cited file changed.
+
 This Codex registration exposes the bounded read path. Add `experiment_save` to the allowlist for an agent authorized to write a decision.
 
 ```toml

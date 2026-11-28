@@ -1,5 +1,5 @@
 use crate::{ENTRY, Entry, Listing, connect, lineage, lookup, matching_entries, source, tags};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +11,108 @@ const MAX_FINDINGS: usize = 10;
 const MAX_PIN_BYTES: usize = 1_200;
 const MAX_PINS: usize = 8;
 const RETAINED_BYTES: usize = 2_120;
+const RESUME_SOURCE_BYTES: usize = 5_000;
+const RESUME_PIN_BYTES: usize = 2_500;
+
+/// Recover the latest saved decision and contiguous, verified edit context.
+pub fn resume_decision(path: &Path, root: &Path) -> Result<Option<String>> {
+    resume(path, root, false)
+}
+
+pub(crate) fn resume(path: &Path, root: &Path, apply: bool) -> Result<Option<String>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = connect(path, false)?;
+    let Some(decision) = lineage::latest_decision(&db, root)? else {
+        return Ok(None);
+    };
+
+    let mut output = String::new();
+    if let Some(path) = decision["draft_patch"]["path"].as_str() {
+        if decision["draft_patch"]["state"] == "verified"
+            && decision["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|source| source["state"] == "verified")
+        {
+            let sha256 = decision["draft_patch"]["sha256"]
+                .as_str()
+                .context("saved draft has no digest")?;
+            if apply {
+                let bytes = crate::draft::read(root, path)?;
+                ensure!(
+                    source::digest(&bytes) == sha256,
+                    "draft changed during verification"
+                );
+                crate::draft::check(root, &bytes, true)?;
+            }
+            render_decision_summary(&mut output, &decision, "Saved verification")?;
+            let state = if apply {
+                "Applied verified draft patch"
+            } else {
+                "Verified unapplied draft patch"
+            };
+            writeln!(output, "{state} | {path}")?;
+            writeln!(output, "SHA-256 | {sha256}")?;
+            if !apply {
+                output.push_str("Check the patch with git apply --check. If it applies, apply it with git apply and use the saved verification before reconstructing a check. Inspect source for any gap in the draft or verification.\n");
+            }
+            return Ok(Some(output));
+        }
+        writeln!(
+            output,
+            "Draft patch or its cited source changed or is unavailable | {path}"
+        )?;
+    }
+    ensure!(
+        !apply,
+        "no verified draft to apply; run research resume to inspect the saved evidence"
+    );
+    render_decision(&mut output, &db, &decision)?;
+    let mut originals = String::from("\nVerified source ranges for the handoff\n");
+    let header = originals.len();
+    let mut shown = BTreeSet::new();
+    let mut omitted = false;
+    let source_budget = RESUME_SOURCE_BYTES.min(MAX_BYTES.saturating_sub(output.len() + 245));
+    for row in decision["evidence"].as_array().into_iter().flatten() {
+        let Some(reference) = row["ref"].as_str() else {
+            continue;
+        };
+        if row["state"] != "verified" || !shown.insert(reference) {
+            continue;
+        }
+        let original = row["original"]["text"].as_str();
+        let line_pin = reference
+            .rsplit_once('#')
+            .is_some_and(|(_, range)| range.starts_with('L'));
+        let Some(code) = original.filter(|code| line_pin && code.len() <= RESUME_PIN_BYTES) else {
+            omitted = true;
+            continue;
+        };
+        let ticks = code.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(3.max(ticks + 1));
+        let newline = if code.ends_with('\n') { "" } else { "\n" };
+        let block = format!("{reference}\n{fence}\n{code}{newline}{fence}\n");
+        if originals.len() + block.len() <= source_budget {
+            originals.push_str(&block);
+        } else {
+            omitted = true;
+        }
+    }
+    if originals.len() > header {
+        output.push_str(&originals);
+        output.push_str("Use the verified ranges for edits they cover. Inspect missing context where the edit or test needs it.\n");
+    }
+    if omitted {
+        output.push_str(
+            "Some cited ranges are outside the source excerpt budget or use a non-line selector.\n",
+        );
+    }
+    ensure!(output.len() <= MAX_BYTES, "resume response is too large");
+    Ok(Some(output))
+}
 
 /// Open bounded original evidence using the project's existing finding index and decisions.
 pub fn discover(path: &Path, root: &Path, question: &str, ids: &[String]) -> Result<String> {
@@ -296,17 +398,22 @@ fn render_heads(out: &mut String, db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn render_decision(out: &mut String, db: &Connection, decision: &Value) -> Result<()> {
-    out.push_str("\nRecent saved decision. Compare its scope and proposed check with the checked original evidence.\n");
+fn render_decision_summary(out: &mut String, decision: &Value, check_label: &str) -> Result<()> {
     for (key, label) in [
         ("summary", "Decision"),
         ("limits", "Limits"),
-        ("next_check", "Proposed check (unmeasured)"),
+        ("next_check", check_label),
     ] {
         if let Some(text) = decision[key].as_str() {
             writeln!(out, "{label} | {}", one_line(text))?;
         }
     }
+    Ok(())
+}
+
+fn render_decision(out: &mut String, db: &Connection, decision: &Value) -> Result<()> {
+    out.push_str("\nRecent saved decision. Compare its scope and proposed check with the checked original evidence.\n");
+    render_decision_summary(out, decision, "Proposed check (unmeasured)")?;
     for row in decision["evidence"].as_array().into_iter().flatten() {
         let reference = row["ref"].as_str().unwrap_or_default();
         if row["state"].as_str() == Some("verified") {

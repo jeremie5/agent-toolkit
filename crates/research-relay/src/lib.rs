@@ -1,6 +1,7 @@
 mod comparison;
 mod discovery;
-pub use discovery::discover;
+pub use discovery::{discover, resume_decision};
+mod draft;
 mod lineage;
 pub mod mcp;
 mod source;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 use source::Pin;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -99,10 +101,87 @@ enum Command {
         #[command(flatten)]
         brief: Brief,
     },
+    /// Open the latest saved implementation handoff and verify its evidence.
+    Resume {
+        /// Apply the verified draft to the worktree after Git checks it.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Save a source draft decision from JSON on standard input.
+    SaveDraft(SaveDraft),
     Lineage {
         #[command(subcommand)]
         command: lineage::Command,
     },
+}
+
+#[derive(Args)]
+struct SaveDraft {
+    /// Link the decision to an existing experiment revision.
+    #[arg(long)]
+    base: Option<String>,
+    /// Save an existing unapplied Git patch without JSON on standard input.
+    #[arg(long, requires_all = ["summary", "check", "coverage"])]
+    patch: Option<String>,
+    #[arg(long, requires = "patch")]
+    summary: Option<String>,
+    /// Exact command to run after applying the draft.
+    #[arg(long, requires = "patch")]
+    check: Option<String>,
+    /// Result and scope of the author's check.
+    #[arg(long, requires = "patch")]
+    coverage: Option<String>,
+    /// Project-relative check script to pin in full.
+    #[arg(long, requires = "patch")]
+    check_file: Option<String>,
+    /// Cite an original source span. Repeat as needed.
+    #[arg(long = "ref", requires = "patch")]
+    refs: Vec<String>,
+}
+
+impl SaveDraft {
+    fn save(self, path: &Path, root: &Path) -> Result<()> {
+        let (decision, expected) = if let Some(patch) = self.patch {
+            let bytes = draft::read(root, &patch)?;
+            draft::check(root, &bytes, false)?;
+            let mut evidence: Vec<_> = self
+                .refs
+                .into_iter()
+                .map(|reference| json!({"fact":"Source", "ref":reference}))
+                .collect();
+            if let Some(check_file) = self.check_file {
+                ensure!(
+                    !check_file.contains('#'),
+                    "use a check file path without a selector"
+                );
+                evidence.push(
+                    json!({"fact":"Saved verification file", "ref":format!("{check_file}#file")}),
+                );
+            }
+            (
+                json!({"summary":self.summary,"limits":self.coverage,"next_check":self.check,
+                   "draft_patch":patch,"evidence":evidence}),
+                Some(source::digest(&bytes)),
+            )
+        } else {
+            const MAX_BYTES: u64 = 32 * 1024;
+            let mut input = Vec::new();
+            std::io::stdin()
+                .take(MAX_BYTES + 1)
+                .read_to_end(&mut input)?;
+            ensure!(
+                input.len() as u64 <= MAX_BYTES,
+                "draft decision JSON exceeds 32 KiB"
+            );
+            (
+                serde_json::from_slice(&input).context("read draft decision JSON")?,
+                None,
+            )
+        };
+        let arguments = json!({"base":self.base,"variants":[],"decision":decision});
+        println!("{}", mcp::save(path, root, &arguments, expected)?);
+        Ok(())
+    }
 }
 
 #[derive(Args)]
@@ -2007,6 +2086,15 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
     if let Command::Lineage { command } = cli.command {
         return lineage::run(&path, &root, command);
     }
+    if let Command::Resume { apply } = cli.command {
+        let handoff =
+            discovery::resume(&path, &root, apply)?.context("no saved implementation handoff")?;
+        print!("{handoff}");
+        return Ok(());
+    }
+    if let Command::SaveDraft(input) = cli.command {
+        return input.save(&path, &root);
+    }
     let write = matches!(
         cli.command,
         Command::Publish(_) | Command::Watch { .. } | Command::Ack { .. }
@@ -2122,6 +2210,8 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
             Ok(())
         }
         Command::Recover { .. } => bail!("recovery requires a profile"),
+        Command::Resume { .. } => unreachable!("resume uses the verified handoff reader"),
+        Command::SaveDraft(_) => unreachable!("drafts use the verified handoff writer"),
         Command::Lineage { .. } => bail!("lineage requires its own command"),
     }
 }

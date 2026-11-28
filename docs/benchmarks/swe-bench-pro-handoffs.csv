@@ -1,0 +1,13 @@
+run,task,workflow,uncached_input_plus_output_tokens,total_model_tokens,agent_seconds,official_checks_passed,official_checks_required,direct_source_rereads
+Earlier native CLI,Ansible distribution detection,File draft and check,45929,360809,77.883,14,14,0
+Earlier native CLI,Ansible distribution detection,Agent Toolkit,45926,393190,92.196,14,14,0
+Earlier native CLI,Open Library CLI list and path arguments,File draft and check,45875,364723,68.610,6,6,0
+Earlier native CLI,Open Library CLI list and path arguments,Agent Toolkit,41099,312075,79.379,6,6,0
+Earlier native CLI,Open Library Solr updater return value,File draft and check,33225,427209,102.822,33,33,0
+Earlier native CLI,Open Library Solr updater return value,Agent Toolkit,43895,451063,102.068,33,33,0
+Verified apply,Ansible distribution detection,File draft and check,56987,328731,81.791,14,14,0
+Verified apply,Ansible distribution detection,Agent Toolkit,33142,324598,73.976,14,14,0
+Verified apply,Open Library CLI list and path arguments,File draft and check,35198,242174,51.474,6,6,0
+Verified apply,Open Library CLI list and path arguments,Agent Toolkit,49446,244134,51.212,6,6,0
+Verified apply,Open Library Solr updater return value,File draft and check,59728,340560,75.844,33,33,0
+Verified apply,Open Library Solr updater return value,Agent Toolkit,40906,375882,69.567,33,33,0

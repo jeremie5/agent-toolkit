@@ -274,3 +274,191 @@ fn standalone_discovery_groups_sources_and_keeps_negative_and_stale_evidence() {
     assert!(text.contains("Small dataset took 15 ms."), "{text}");
     assert!(!text.contains("Recent saved decision"), "{text}");
 }
+
+#[test]
+fn resume_returns_complete_verified_edit_ranges_with_indentation() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    let code = "    def changed(self):\n        # literal ``` inside the source\n        first = 1\n\n        second = 2\n        third = 3\n        return first + second + third\n";
+    std::fs::write(root.join("code.py"), format!("class Task:\n{code}")).unwrap();
+    std::fs::write(root.join("stale.py"), "old_value = 1\n").unwrap();
+    std::fs::write(
+        root.join("long.py"),
+        format!("long_value = '{}'\n", "é".repeat(1_300)),
+    )
+    .unwrap();
+    let base = commit(root, &state, &["--set", r#"{"source":"baseline"}"#]);
+    let saved = call(
+        root,
+        &state,
+        "experiment_save",
+        json!({
+            "base":base,
+            "variants":[{"set":{"source":"candidate"}}],
+            "decision":{
+                "summary":"Change the focused method.",
+                "limits":"Only inspected the source.",
+                "next_check":"Run the method's unit test.",
+                "evidence":[
+                    {"fact":"Long original.","ref":"long.py#L1"},
+                    {"fact":"Method anchor.","ref":"code.py#L2-L8"},
+                    {"fact":"Old default.","ref":"stale.py#L1"}
+                ]
+            }
+        }),
+    );
+    assert_eq!(saved["isError"], false, "{saved}");
+    std::fs::write(root.join("stale.py"), "replacement_value = 2\n").unwrap();
+    let result = call(
+        root,
+        &state,
+        "relay_discover",
+        json!({"question":"Continue the focused method change.","mode":"resume"}),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("code.py#L2-L8\n````\n{code}````\n")),
+        "{text}"
+    );
+    assert!(
+        text.contains("Stale or unavailable source | stale.py#L1"),
+        "{text}"
+    );
+    assert!(text.contains("outside the source excerpt budget"), "{text}");
+    assert!(!text.contains("replacement_value") && !text.contains("long_value"));
+    assert!(text.len() <= 10 * 1024);
+}
+
+#[test]
+fn resume_hands_off_a_checked_draft_path_and_rejects_changed_bytes() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let patch = "diff --git a/values.py b/values.py\n--- a/values.py\n+++ b/values.py\n@@ -1 +1 @@\n-value = 1\n+value = 2\n";
+    let check = "from values import value\nassert value == 2\n";
+    std::fs::write(root.join("values.py"), "value = 1\n").unwrap();
+    std::fs::write(root.join("draft.patch"), patch).unwrap();
+    std::fs::write(root.join("check.py"), check).unwrap();
+    let base = commit(root, &state, &["--set", r#"{"source":"baseline"}"#]);
+    let decision = json!({
+        "summary":"Update the default.",
+        "limits":"The draft is unapplied.",
+        "next_check":"python3 check.py must exit successfully.",
+        "draft_patch":"draft.patch",
+        "evidence":[
+            {"fact":"Original default.","ref":"values.py#L1"},
+            {"fact":"Runnable check for the new default.","ref":"check.py#file"}
+        ]
+    });
+    let mut writer = project(root, &state)
+        .args(["research", "save-draft", "--base", &base])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(writer.stdin.as_mut().unwrap(), "{decision}").unwrap();
+    let written = writer.wait_with_output().unwrap();
+    assert!(written.status.success(), "{written:?}");
+    let receipt: Value = serde_json::from_slice(&written.stdout).unwrap();
+    assert_eq!(receipt["revisions"], json!([]));
+    let saved = call(
+        root,
+        &state,
+        "experiment_save",
+        json!({
+            "base":base,"variants":[],"decision":decision
+        }),
+    );
+    assert_eq!(saved["isError"], false, "{saved}");
+    let same: Value = serde_json::from_str(saved["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(same, receipt);
+    let empty = call(root, &state, "experiment_save", json!({"variants":[]}));
+    assert_eq!(empty["isError"], true, "{empty}");
+    let recover = || {
+        call(
+            root,
+            &state,
+            "relay_discover",
+            json!({
+                "question":"Continue the default update.","mode":"resume"
+            }),
+        )["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let verified = recover();
+    assert_eq!(research(root, &state, &["resume"]), verified);
+    assert!(verified.contains("Verified unapplied draft patch | draft.patch"));
+    assert!(verified.contains("Saved verification | python3 check.py must exit successfully."));
+    assert!(verified.contains("git apply --check"));
+    assert!(!verified.contains("diff --git"));
+    assert!(!verified.contains("value = 1"));
+    assert!(!verified.contains("assert value == 2"));
+
+    std::fs::write(root.join("draft.patch"), format!("{patch}\n")).unwrap();
+    let changed_patch = recover();
+    assert!(changed_patch.contains("Draft patch or its cited source changed"));
+    assert!(!changed_patch.contains("Verified unapplied draft patch"));
+    assert!(changed_patch.contains("value = 1"));
+
+    std::fs::write(root.join("draft.patch"), patch).unwrap();
+    std::fs::write(root.join("check.py"), format!("{check}\n")).unwrap();
+    let changed_check = recover();
+    assert!(changed_check.contains("Stale or unavailable source | check.py#file"));
+    assert!(!changed_check.contains("Verified unapplied draft patch"));
+    let rejected = project(root, &state)
+        .args(["research", "resume", "--apply"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(
+        std::fs::read_to_string(root.join("values.py")).unwrap(),
+        "value = 1\n"
+    );
+
+    std::fs::write(root.join("check.py"), check).unwrap();
+    std::fs::write(root.join("values.py"), "value = 3\n").unwrap();
+    let changed_source = recover();
+    assert!(changed_source.contains("Stale or unavailable source | values.py#L1"));
+    assert!(!changed_source.contains("Verified unapplied draft patch"));
+
+    std::fs::write(root.join("values.py"), "value = 1\n").unwrap();
+    let saved = research(
+        root,
+        &state,
+        &[
+            "save-draft",
+            "--patch",
+            "draft.patch",
+            "--summary",
+            "Update default",
+            "--coverage",
+            "Default only",
+            "--check",
+            "python3 check.py",
+            "--check-file",
+            "check.py",
+            "--ref",
+            "values.py#L1",
+        ],
+    );
+    assert!(serde_json::from_str::<Value>(&saved).unwrap()["decision"].is_string());
+    let applied = research(root, &state, &["resume", "--apply"]);
+    assert!(applied.contains("Applied verified draft patch | draft.patch"));
+    assert!(applied.contains("Saved verification | python3 check.py"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("values.py")).unwrap(),
+        "value = 2\n"
+    );
+}

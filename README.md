@@ -12,6 +12,7 @@ Agent Toolkit is a local Rust CLI and MCP server for work that spans many experi
 | --- | --- |
 | Explain why an earlier decision was made | **Research Relay** finds indexed evidence and rechecks original excerpts against their recorded digests. |
 | Try one change to a previous experiment | **Experiment lineage** stores the change against an exact parent. An agent can inspect the diff, reconstruct the setup, or preview which results a rebase would need to rerun. |
+| Continue an implementation draft | **Research Relay** verifies the saved Git patch and cited evidence. The CLI can apply the verified patch on request and return the recorded test command. [Draft handoff](docs/research-relay.md) |
 | Run a build, simulation, or test that could outlive the chat | **Agent Dispatcher** admits jobs within resource limits and records durable completion. Linux job execution uses separate systemd cgroups for native workers. |
 | Resume a request and recover its working files | **Goal Ledger** persists the request, next action, and evidence references. **tmp-ttl** lets agents register scratch directories with an expiry and inspect existing leases from a read-only sandbox. |
 
@@ -30,13 +31,19 @@ The `SessionStart` hook for compaction puts the latest request ID and status fir
 
 ## Benchmarks
 
+**Continue an implementation draft.** Fresh agents completed the same three SWE-bench Pro V2 tasks under a 4 GiB Dispatcher allocation. The file workflow handed off a Git patch and a runnable check. Toolkit saved, verified, and applied the patch through its CLI. All six patches passed their pinned official checks, and both workflows had zero direct source rereads.
+
+![File draft and check versus Toolkit across three tasks. Uncached tokens fell from 151,913 to 123,494 and agent time from 209.1 to 194.8 seconds. Total model tokens rose from 911,465 to 944,614.](docs/benchmarks/swe-bench-pro-handoffs.png)
+
+Toolkit used **18.7% fewer uncached tokens** and **6.9% less agent time** in this run. **Total model tokens rose 3.6%.** Toolkit received more cached input, and uncached usage rose on the Open Library CLI task. [Per-task counts, method, and earlier comparison](docs/benchmarks/README.md#verified-implementation-handoffs)
+
 **Recover evidence across sessions.** Fresh agents answered the same open-ended questions from the same original project sources, without an attached brief. All scored Toolkit phases earned 8/8 in blind review. The cold chart covers the reader alone. The full chart includes the writer and reader.
 
 ![Cold recovery with and without Toolkit. Speaker grille used 35.3% fewer total tokens, 32.4% more uncached input plus output, and 18.5% less time. Artifact Scout used 19.2% fewer total tokens, 37.1% fewer uncached input plus output tokens, and 1.4% less time.](docs/benchmarks/standalone-discovery-cold.png)
 
 ![Full workflow with and without Toolkit. Speaker grille used 23.9% fewer total tokens, 10.8% more uncached input plus output, and 10.4% less time. Artifact Scout used 8.9% fewer total tokens, 15.4% fewer uncached input plus output tokens, and 8.7% more time.](docs/benchmarks/standalone-discovery-full.png)
 
-Toolkit reduced total model tokens in every matched trial. Both tasks saw larger percentage savings during cold recovery than across the full workflow. End to end, the speaker task finished faster with higher uncached usage. Artifact Scout used fewer uncached tokens and took longer. [Method, exact counts, and earlier pilots](docs/benchmarks/README.md)
+Both standalone discovery tasks used fewer total model tokens with Toolkit. Both saw larger percentage savings during cold recovery than across the full workflow. End to end, the speaker task finished faster with higher uncached usage. Artifact Scout used fewer uncached tokens and took longer. [Method, exact counts, and earlier pilots](docs/benchmarks/README.md#standalone-discovery-with-and-without-toolkit)
 
 **Record one experiment variation.** The baseline wrote a complete setup per revision. The linked workflow recorded the original once, then stored the variation against its parent. Both used the same run evidence. The variation and its result took **1,879 → 365 tool-input tokens**, an **80.6% reduction**. Stored setup bytes across the two revisions fell **48.6%**.
 

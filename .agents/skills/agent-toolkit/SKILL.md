@@ -25,6 +25,14 @@ When the baseline changes, preview `experiment_rebase` with the original `base`,
 
 Apply a conflict-free plan with `apply: true` when the new revisions are wanted. Keep the original results attached to their original setups.
 
+For an implementation handoff, save the decision with `experiment_save`. Pin small contiguous source ranges for the edit and the relevant test. A fresh agent can call project-scoped `relay_discover` with `mode: "resume"` to use those verified ranges directly and inspect missing context when needed.
+
+If you have prepared an unapplied Git diff, save its project-relative path as `decision.draft_patch`. Save the runnable check in `decision.next_check` and what it covered in `decision.limits`. If the check needed a temporary script, keep it beside the patch and cite it as `path#file` in `decision.evidence` so a fresh agent can rerun the same check after `git apply --check` and application. Keep independent verification for any gap the saved check leaves.
+
+For a source-only draft, use `variants: []` and attach the decision to `base` when the exact existing revision is known. In a shell, `agent-toolkit --project ROOT research save-draft` takes the decision object on standard input, with optional `--base REVISION`. Use `agent-toolkit --project ROOT research resume` with the same state directory to open the verified handoff.
+
+For a saved patch at the Git worktree root, `save-draft --patch PATCH --summary CHANGE --coverage RESULT --check COMMAND` checks applicability and records the handoff. Add `--check-file PATH` to pin a saved script and repeat `--ref PATH#LSTART-LEND` for original source. `research resume --apply` checks and applies the verified draft. Run the saved check separately.
+
 Use the `agent-dispatcher` skill for queued execution and the `tmp-ttl` skill for disposable run directories. Save durable evidence before a lease expires.
 
 ## Answer a new question

@@ -135,9 +135,10 @@ fn tool_list(project_only: bool, has_profile: bool) -> Vec<Value> {
     }
     if project_only {
         tools.extend([
-            json!({"name":"relay_discover","description":"Start here for a project decision. Give the full question to read original evidence across conditions, the shared setup and measured variants, and the recent saved decision. Use the checked original excerpts and return their citations. Open specific ranges only when a needed original appears outside the reply. Judge the next check against the inherited constraints and controls as well as the proposed change.",
+            json!({"name":"relay_discover","description":"Start here for a project decision. Give the full question to recover original evidence, the shared setup and measured variants, and the recent saved decision. Use resume mode when continuing the latest saved work to get contiguous verified edit and test ranges. Read additional source only where the task needs context outside those ranges.",
                 "inputSchema":{"type":"object","required":["question"],"additionalProperties":false,"properties":{
                     "question":{"type":"string","minLength":1,"maxLength":1200},
+                    "mode":{"type":"string","enum":["evidence","resume"],"default":"evidence","description":"Resume the latest saved decision with its verified draft patch, or with its verified source ranges. Falls back to evidence discovery when no decision is saved."},
                     "findings":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}}
                 }},
                 "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
@@ -198,7 +199,7 @@ fn project_evidence_tool(
     if name == "relay_discover" {
         ensure!(
             args.keys()
-                .all(|key| key == "question" || key == "findings"),
+                .all(|key| matches!(key.as_str(), "question" | "findings" | "mode")),
             "unexpected argument"
         );
         let question = args
@@ -230,13 +231,22 @@ fn project_evidence_tool(
         } else {
             Vec::new()
         };
+        let path = state.join("research/evidence.sqlite3");
+        match args.get("mode").map(Value::as_str) {
+            Some(Some("resume")) => {
+                ensure!(
+                    ids.is_empty(),
+                    "resume mode uses the saved decision without finding IDs"
+                );
+                if let Some(handoff) = research_relay::resume_decision(&path, project.root)? {
+                    return Ok(tool_text(handoff, false));
+                }
+            }
+            None | Some(Some("evidence")) => {}
+            _ => anyhow::bail!("mode must be evidence or resume"),
+        }
         return Ok(tool_text(
-            research_relay::discover(
-                &state.join("research/evidence.sqlite3"),
-                project.root,
-                question,
-                &ids,
-            )?,
+            research_relay::discover(&path, project.root, question, &ids)?,
             false,
         ));
     }

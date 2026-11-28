@@ -322,12 +322,23 @@ fn pointer<'a>(document: &'a str, selector: &str) -> Result<&'a str> {
 pub(crate) fn excerpt(root: &Path, locator: &str) -> Result<Excerpt> {
     let (file, selector) = locator
         .rsplit_once('#')
-        .context("expected a source #Lstart-Lend or #/pointer")?;
+        .context("expected a source #Lstart-Lend, #/pointer, or #file")?;
     let bytes = open(root, file)?;
     excerpt_bytes(&bytes, selector)
 }
 
 fn excerpt_bytes(bytes: &[u8], selector: &str) -> Result<Excerpt> {
+    if selector == "file" {
+        ensure!(
+            !bytes.is_empty() && bytes.len() <= 64 * 1024 && std::str::from_utf8(bytes).is_ok(),
+            "a whole-file citation requires 1 to 65536 bytes of UTF-8 text"
+        );
+        return Ok(Excerpt {
+            bytes: bytes.to_vec(),
+            first: 1,
+            last: bytes.split_inclusive(|&byte| byte == b'\n').count(),
+        });
+    }
     if selector.starts_with('/') {
         let document = std::str::from_utf8(bytes)?;
         let raw = pointer(

@@ -26,7 +26,9 @@ CREATE TABLE IF NOT EXISTS experiment_decision(seq INTEGER PRIMARY KEY AUTOINCRE
 CREATE TABLE IF NOT EXISTS experiment_decision_revision(decision_id TEXT NOT NULL REFERENCES experiment_decision(id),
  revision_id TEXT NOT NULL REFERENCES experiment_revision(id),ordinal INTEGER NOT NULL,PRIMARY KEY(decision_id,ordinal));
 CREATE TABLE IF NOT EXISTS experiment_decision_evidence(decision_id TEXT NOT NULL REFERENCES experiment_decision(id),
- fact TEXT NOT NULL,pin_id INTEGER NOT NULL REFERENCES experiment_pin(id),ordinal INTEGER NOT NULL,PRIMARY KEY(decision_id,ordinal));";
+ fact TEXT NOT NULL,pin_id INTEGER NOT NULL REFERENCES experiment_pin(id),ordinal INTEGER NOT NULL,PRIMARY KEY(decision_id,ordinal));
+CREATE TABLE IF NOT EXISTS experiment_decision_patch(decision_id TEXT PRIMARY KEY REFERENCES experiment_decision(id),
+ path TEXT NOT NULL,sha256 TEXT NOT NULL);";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -107,6 +109,47 @@ pub(crate) struct SaveDecision {
     pub limits: String,
     pub next_check: String,
     pub evidence: Vec<DecisionEvidence>,
+    pub draft_patch: Option<String>,
+    pub expected_draft_sha256: Option<String>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+struct DraftPatch {
+    path: String,
+    sha256: String,
+}
+
+impl DraftPatch {
+    fn read(root: &Path, path: &str) -> Result<Self> {
+        let bytes = crate::draft::read(root, path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            sha256: digest(&bytes),
+        })
+    }
+
+    fn load(db: &Connection, decision: &str) -> Result<Option<Self>> {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='experiment_decision_patch')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(None);
+        }
+        Ok(db
+            .query_row(
+                "SELECT path,sha256 FROM experiment_decision_patch WHERE decision_id=?1",
+                [decision],
+                |row| {
+                    Ok(Self {
+                        path: row.get(0)?,
+                        sha256: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
 }
 
 pub(crate) struct SaveInput {
@@ -134,6 +177,13 @@ struct Revision {
 
 fn hash(value: Value) -> String {
     digest(canonical(&value).as_bytes())
+}
+
+fn decision_hash(mut payload: Value, draft_patch: Option<&DraftPatch>) -> String {
+    if let Some(patch) = draft_patch {
+        payload["draft_patch"] = json!(patch);
+    }
+    hash(payload)
 }
 fn config(value: &str) -> Result<Setup> {
     let input = if let Some(path) = value.strip_prefix('@') {
@@ -374,14 +424,18 @@ pub(crate) fn latest_decision(db: &Connection, root: &Path) -> Result<Option<Val
         .iter()
         .map(|(fact, reference, sha256)| json!({"fact":fact,"ref":reference,"sha256":sha256}))
         .collect::<Vec<_>>();
+    let draft_patch = DraftPatch::load(db, &id)?;
     ensure!(
-        hash(json!({
-            "revisions":revisions,
-            "summary":summary,
-            "limits":limits,
-            "next_check":next_check,
-            "evidence":evidence_payload
-        })) == id,
+        decision_hash(
+            json!({
+                "revisions":revisions,
+                "summary":summary,
+                "limits":limits,
+                "next_check":next_check,
+                "evidence":evidence_payload
+            }),
+            draft_patch.as_ref()
+        ) == id,
         "corrupt experiment decision {id}"
     );
     let mut evidence = Vec::with_capacity(rows.len());
@@ -408,14 +462,22 @@ pub(crate) fn latest_decision(db: &Connection, root: &Path) -> Result<Option<Val
             "original":original
         }));
     }
-    Ok(Some(json!({
+    let mut decision = json!({
         "id":id,
         "revisions":revisions,
         "summary":summary,
         "limits":limits,
         "next_check":next_check,
         "evidence":evidence
-    })))
+    });
+    if let Some(patch) = draft_patch {
+        let verified = DraftPatch::read(root, &patch.path).is_ok_and(|live| live == patch);
+        decision["draft_patch"] = json!({
+            "path":patch.path,"sha256":patch.sha256,
+            "state":if verified { "verified" } else { "stale" }
+        });
+    }
+    Ok(Some(decision))
 }
 
 pub(crate) fn decision_variants(
@@ -529,13 +591,29 @@ fn store_decision(
         .into_iter()
         .map(|item| Ok((item.fact, Pin::new(root, item.reference, None)?)))
         .collect::<Result<Vec<_>>>()?;
-    let id = hash(json!({
-        "revisions":revisions,
-        "summary":decision.summary,
-        "limits":decision.limits,
-        "next_check":decision.next_check,
-        "evidence":evidence.iter().map(|(fact,pin)|json!({"fact":fact,"ref":pin.locator,"sha256":pin.sha256})).collect::<Vec<_>>()
-    }));
+    let draft_patch = decision
+        .draft_patch
+        .as_deref()
+        .map(|path| DraftPatch::read(root, path))
+        .transpose()?;
+    if let Some(expected) = decision.expected_draft_sha256 {
+        ensure!(
+            draft_patch
+                .as_ref()
+                .is_some_and(|patch| patch.sha256 == expected),
+            "draft changed after Git checked it"
+        );
+    }
+    let id = decision_hash(
+        json!({
+            "revisions":revisions,
+            "summary":decision.summary,
+            "limits":decision.limits,
+            "next_check":decision.next_check,
+            "evidence":evidence.iter().map(|(fact,pin)|json!({"fact":fact,"ref":pin.locator,"sha256":pin.sha256})).collect::<Vec<_>>()
+        }),
+        draft_patch.as_ref(),
+    );
     db.execute(
         "INSERT OR IGNORE INTO experiment_decision(id,summary,limits,next_check) VALUES(?1,?2,?3,?4)",
         params![id, decision.summary, decision.limits, decision.next_check],
@@ -589,13 +667,31 @@ fn store_decision(
         stored_evidence == expected_evidence,
         "decision evidence conflict"
     );
+    if let Some(patch) = &draft_patch {
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_decision_patch(decision_id,path,sha256) VALUES(?1,?2,?3)",
+            params![id, patch.path, patch.sha256],
+        )?;
+        ensure!(
+            DraftPatch::load(db, &id)? == draft_patch,
+            "draft patch conflict"
+        );
+    }
     Ok(id)
 }
 
 pub(crate) fn save(db: &mut Connection, root: &Path, input: SaveInput) -> Result<Value> {
     ensure!(
-        (1..=8).contains(&input.variants.len()),
-        "variants must contain 1 to 8 items"
+        input.variants.len() <= 8,
+        "variants must contain at most 8 items"
+    );
+    ensure!(
+        !input.variants.is_empty()
+            || input
+                .decision
+                .as_ref()
+                .is_some_and(|decision| decision.draft_patch.is_some()),
+        "an empty variant list requires a draft patch decision"
     );
     ensure_schema(db)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -648,7 +744,17 @@ pub(crate) fn save(db: &mut Connection, root: &Path, input: SaveInput) -> Result
         .map(|revision| revision.id.clone())
         .collect::<Vec<_>>();
     let decision_id = decision
-        .map(|decision| store_decision(&tx, root, &revision_ids, decision))
+        .map(|decision| {
+            let associated_revisions = if revision_ids.is_empty() {
+                if let Some(base) = &base {
+                    get(&tx, base)?;
+                }
+                base.as_slice()
+            } else {
+                &revision_ids
+            };
+            store_decision(&tx, root, associated_revisions, decision)
+        })
         .transpose()?;
     tx.commit()?;
     Ok(json!({"revisions":revision_ids,"decision":decision_id}))
