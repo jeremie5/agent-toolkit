@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -133,12 +135,22 @@ fn tool_list(project_only: bool, has_profile: bool) -> Vec<Value> {
     }
     if project_only {
         tools.extend([
+            json!({"name":"relay_discover","description":"Start here for a project decision. Give the full question to read original evidence across conditions, the shared setup and measured variants, and the recent saved decision. Use the checked original excerpts and return their citations. Open specific ranges only when a needed original appears outside the reply. Judge the next check against the inherited constraints and controls as well as the proposed change.",
+                "inputSchema":{"type":"object","required":["question"],"additionalProperties":false,"properties":{
+                    "question":{"type":"string","minLength":1,"maxLength":1200},
+                    "findings":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":256}}
+                }},
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
+            json!({"name":"relay_recover","description":"Start here when resuming project work. Return recent saved experiment changes, recorded results, and verified source excerpts. Supply up to four short literal phrases for different parts of the decision.",
+                "inputSchema":{"type":"object","required":["queries"],"additionalProperties":false,"properties":{"queries":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","minLength":1,"maxLength":256}}}},
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
             json!({"name":"relay_search","description":"Search indexed finding IDs, summaries, families and topic labels by literal text. Open a returned ID with relay_prove_finding before using its evidence.",
                 "inputSchema":{"type":"object","required":["query"],"additionalProperties":false,"properties":{"query":{"type":"string","minLength":1,"maxLength":256},"count":{"type":"integer","minimum":1,"maximum":20}}},
                 "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
             json!({"name":"relay_prove_finding","description":"Open a finding by its exact ID and verify its original cited excerpts.",
                 "inputSchema":{"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":4096}}},
                 "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
+
         ]);
         return tools;
     }
@@ -180,6 +192,54 @@ fn project_evidence_tool(
     args: &Value,
 ) -> Result<Value> {
     let args = args.as_object().context("arguments must be an object")?;
+    if name == "relay_recover" {
+        return project_recovery(state, project, args);
+    }
+    if name == "relay_discover" {
+        ensure!(
+            args.keys()
+                .all(|key| key == "question" || key == "findings"),
+            "unexpected argument"
+        );
+        let question = args
+            .get("question")
+            .and_then(Value::as_str)
+            .context("question must be a string")?
+            .trim();
+        ensure!(
+            !question.is_empty() && question.len() <= 1200,
+            "question must contain 1 to 1200 bytes"
+        );
+        let ids = if let Some(value) = args.get("findings") {
+            let values = value.as_array().context("findings must be an array")?;
+            ensure!(
+                (1..=8).contains(&values.len()),
+                "supply one to eight finding IDs"
+            );
+            values
+                .iter()
+                .map(|value| {
+                    let value = value.as_str().context("finding IDs must be strings")?;
+                    ensure!(
+                        !value.is_empty() && value.len() <= 256,
+                        "each finding ID must contain 1 to 256 bytes"
+                    );
+                    Ok(value.to_owned())
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
+        return Ok(tool_text(
+            research_relay::discover(
+                &state.join("research/evidence.sqlite3"),
+                project.root,
+                question,
+                &ids,
+            )?,
+            false,
+        ));
+    }
     if name == "relay_search" {
         ensure!(
             args.keys().all(|key| key == "query" || key == "count"),
@@ -217,6 +277,145 @@ fn project_evidence_tool(
         research_relay::prove_finding(project.profile, id)?,
         false,
     ))
+}
+
+fn project_recovery(
+    state: &Path,
+    project: &ProjectReader<'_>,
+    args: &Map<String, Value>,
+) -> Result<Value> {
+    const RESPONSE_BYTES: usize = 12 * 1024;
+    ensure!(
+        args.keys().all(|key| key == "queries"),
+        "unexpected argument"
+    );
+    let queries = args
+        .get("queries")
+        .and_then(Value::as_array)
+        .context("queries must be an array")?;
+    ensure!(
+        (1..=4).contains(&queries.len()),
+        "supply one to four literal queries"
+    );
+    let queries = queries
+        .iter()
+        .map(|value| {
+            let query = value
+                .as_str()
+                .context("each query must be a string")?
+                .trim();
+            ensure!(
+                !query.is_empty() && query.len() <= 256,
+                "each query must contain 1 to 256 bytes"
+            );
+            Ok(query)
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let db = state.join("research/evidence.sqlite3");
+    let mut answer = String::from("Recent experiment changes and checked project evidence\n");
+    let lineage = research_relay::recent_lineage(&db, project.root)?;
+    for revision in lineage["heads"][0]["revisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        append_revision_preview(&mut answer, revision)?;
+    }
+
+    let mut seen = BTreeSet::new();
+    for query in queries {
+        let found = research_relay::search_findings(&db, query, 4)?;
+        let id = found["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|finding| finding["id"].as_str())
+            .find(|id| seen.insert((*id).to_owned()));
+        let Some(id) = id else {
+            continue;
+        };
+        let section = match research_relay::prove_finding_with_limit(project.profile, id, 2000) {
+            Ok(proof) => proof
+                .lines()
+                .filter(|line| {
+                    *line != id
+                        && !line.starts_with("Source root ")
+                        && !line.starts_with("Original project excerpts reopened")
+                        && !line.starts_with("Verified original evidence for ")
+                        && !line.starts_with("relay_read_source rechecks")
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(error) => format!("Proof unavailable. {error:#}"),
+        };
+        if answer.len() + id.len() + section.len() + 4 > RESPONSE_BYTES - 96 {
+            answer.push_str("\nFurther excerpts exceed the recovery limit. Use relay_prove_finding for an exact result.");
+            break;
+        }
+        writeln!(answer, "\n{id}\n{section}")?;
+    }
+    if seen.is_empty() {
+        answer.push_str("\nNo indexed findings matched those literal phrases.");
+    }
+    Ok(tool_text(answer, false))
+}
+
+fn append_revision_preview(answer: &mut String, item: &Value) -> Result<()> {
+    // Bound each revision separately. A proposed head or verbose result must
+    // leave space for the other measured variants in the returned lineage.
+    let revision = &item["revision"];
+    let id = revision["id"].as_str().context("revision ID is missing")?;
+    let patch =
+        json!({"set":revision["set"],"unset":revision["unset"],"requires":revision["requires"]})
+            .to_string();
+    writeln!(
+        answer,
+        "Revision {id} changes {}",
+        recovery_preview(&patch, 285)
+    )?;
+    let Some(result) = item["results"].as_array().and_then(|rows| rows.first()) else {
+        writeln!(answer, "No result recorded.")?;
+        return Ok(());
+    };
+    let refs = result["refs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let evidence = if refs.is_empty() {
+        "unreferenced"
+    } else {
+        result["evidence_state"].as_str().unwrap_or("unknown")
+    };
+    let verdict = result["verdict"].as_str().unwrap_or_default();
+    writeln!(
+        answer,
+        "{evidence} result {}. Metrics {}",
+        recovery_preview(verdict, 108),
+        recovery_preview(&result["metrics"].to_string(), 210)
+    )?;
+    let displayed = refs
+        .iter()
+        .filter_map(|pin| pin["ref"].as_str())
+        .filter(|reference| reference.len() <= 135)
+        .take(2);
+    let mut count = 0;
+    for reference in displayed {
+        writeln!(answer, "Source {reference}")?;
+        count += 1;
+    }
+    if count < refs.len() {
+        writeln!(answer, "Open experiment_results for other sources.")?;
+    }
+    Ok(())
+}
+
+fn recovery_preview(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_owned();
+    }
+    let mut end = max_bytes - 3;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &value[..end])
 }
 
 fn configured_path(name: &str) -> Option<PathBuf> {
@@ -873,10 +1072,15 @@ fn response(
                     }
                 };
                 let mut reply = tool_text(value.to_string(), failed);
-                reply["structuredContent"] = value;
+                if name != "experiment_save" {
+                    reply["structuredContent"] = value;
+                }
                 reply
             } else if let Some(project) = project {
-                if matches!(name, "relay_search" | "relay_prove_finding") {
+                if matches!(
+                    name,
+                    "relay_discover" | "relay_recover" | "relay_search" | "relay_prove_finding"
+                ) {
                     project_evidence_tool(state, project, name, args)
                         .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
                 } else {

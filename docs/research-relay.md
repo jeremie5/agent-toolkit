@@ -53,7 +53,22 @@ command = "/absolute/path/to/agent-toolkit"
 args = ["--state-dir", "/absolute/path/to/agent-toolkit-state", "mcp"]
 ```
 
-The server publishes Goal Ledger's named tools and the eight `experiment_*` operations. Experiment results return the same JSON as text and in MCP `structuredContent`. The experiment tools use the shared research database and resolve pins under the working directory by default. Set `RESEARCH_RELAY_EXPERIMENT_DB` and `RESEARCH_RELAY_ROOT` in the server environment to use an existing project.
+The server publishes Goal Ledger's named tools and the `experiment_*` operations. Individual experiment operations return JSON as text and in MCP `structuredContent`. The batch save returns one compact JSON receipt. The experiment tools use the shared research database and resolve pins under the working directory by default. Set `RESEARCH_RELAY_EXPERIMENT_DB` and `RESEARCH_RELAY_ROOT` in the server environment to use an existing project.
+
+### Discover and save work in a project
+
+Run the server with `agent-toolkit --project PROJECT mcp` to select an isolated project store. Start a fresh question with `relay_discover` and the full question. It checks original evidence from indexed findings, shows measured revisions with their inherited setup, and includes recent saved decision claims and short originals for cited files outside the index excerpts. Source status checks whether the cited bytes still match. Cite the original paths and line ranges from the reply. Supply exact IDs in `findings` for a narrower follow-up. Use the original project files for evidence outside the index.
+
+This Codex registration exposes the bounded read path. Add `experiment_save` to the allowlist for an agent authorized to write a decision.
+
+```toml
+[mcp_servers.project_research]
+command = "/absolute/path/to/agent-toolkit"
+args = ["--project", "/absolute/path/to/project", "mcp"]
+enabled_tools = ["relay_discover"]
+```
+
+Use `experiment_save` to save a comparison in one transaction. Set `base` to an exact revision. By default, each row in `variants` uses that base and records only the changed settings. A row can use `from` with the zero-based index of an earlier row. Give completed variants a `result` with a verdict, metrics, and source locators. A row without a result remains a proposal. The optional decision keeps the summary, limits, proposed check, and cited claims together. Record the conditions the evidence covers and what still matters for adoption. A useful proposed check names the inherited conditions, the change under test, and a pass criterion for the combined setup.
 
 Set `RESEARCH_RELAY_PROFILE` to an absolute reader profile path to publish `relay_evidence`. It supports focused evidence, pin verification, original source excerpts and structured comparison. Use `mode: "primary"` for grouped original comparison lines and `mode: "original"` for citation replay. The `citations` array narrows the replay to selected ranges. `toolkit_dispatch`, `toolkit_lease`, and `toolkit_research` accept a command and an array of arguments. The server caps captured command output and reports truncation.
 

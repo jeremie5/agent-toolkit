@@ -10,10 +10,10 @@ Use a project-specific stdio connection for the same index and revisions as the 
 [mcp_servers.project-research]
 command = "/absolute/path/to/agent-toolkit"
 args = ["--project", "/absolute/path/to/project", "mcp"]
-enabled_tools = ["relay_search", "relay_prove_finding", "relay_evidence", "relay_read_source", "relay_find_source"]
+enabled_tools = ["relay_recover", "relay_search", "relay_prove_finding", "relay_evidence", "relay_read_source", "relay_find_source"]
 ```
 
-Use `relay_search` to discover findings by indexed text and `relay_prove_finding` to verify the cited evidence for an exact result. Use `relay_evidence` with `mode = "proof"` when you know the topic of a single current finding. Allow the typed `experiment_*` tools where the agent needs to inspect or extend experiment history.
+Use `relay_recover` with a few literal search phrases to see recent experiment changes, recorded results, and verified excerpts in one response. Use `relay_search` for a list of candidates and `relay_prove_finding` for the evidence of one exact result. Use `relay_evidence` with `mode = "proof"` when you know the topic of a single current finding. Allow the typed `experiment_*` tools where the agent needs to inspect or extend experiment history.
 
 Project mode serves Research Relay and experiment tools. The CLI and server derive the same store from the canonical source path. `--state-dir BASE` changes the parent of all those stores and must match across clients. Moving a checkout changes its derived store. Use the migration instructions below to keep an existing database or multi-component registration.
 

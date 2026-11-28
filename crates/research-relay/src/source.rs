@@ -195,7 +195,7 @@ fn read_bounded(stream: impl Read) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn open(root: &Path, locator: &str) -> Result<Vec<u8>> {
+pub(crate) fn open(root: &Path, locator: &str) -> Result<Vec<u8>> {
     let (name, member) = locator
         .split_once('!')
         .map_or((locator, None), |(name, member)| (name, Some(member)));

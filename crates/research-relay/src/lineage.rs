@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-type Setup = BTreeMap<String, Value>;
+pub(crate) type Setup = BTreeMap<String, Value>;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS experiment_delta(id TEXT PRIMARY KEY,patch TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS experiment_revision(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,
  parent TEXT REFERENCES experiment_revision(id),delta_id TEXT NOT NULL REFERENCES experiment_delta(id),setup_sha256 TEXT NOT NULL);
@@ -20,7 +20,13 @@ CREATE TABLE IF NOT EXISTS experiment_pin(id INTEGER PRIMARY KEY,ref TEXT NOT NU
 CREATE TABLE IF NOT EXISTS experiment_result(id TEXT PRIMARY KEY,revision TEXT NOT NULL REFERENCES experiment_revision(id),verdict TEXT NOT NULL,metrics TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS experiment_result_revision ON experiment_result(revision);
 CREATE TABLE IF NOT EXISTS experiment_result_pin(result_id TEXT NOT NULL REFERENCES experiment_result(id),
- pin_id INTEGER NOT NULL REFERENCES experiment_pin(id),ordinal INTEGER NOT NULL,PRIMARY KEY(result_id,ordinal),UNIQUE(result_id,pin_id));";
+ pin_id INTEGER NOT NULL REFERENCES experiment_pin(id),ordinal INTEGER NOT NULL,PRIMARY KEY(result_id,ordinal),UNIQUE(result_id,pin_id));
+CREATE TABLE IF NOT EXISTS experiment_decision(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,
+ summary TEXT NOT NULL,limits TEXT NOT NULL,next_check TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS experiment_decision_revision(decision_id TEXT NOT NULL REFERENCES experiment_decision(id),
+ revision_id TEXT NOT NULL REFERENCES experiment_revision(id),ordinal INTEGER NOT NULL,PRIMARY KEY(decision_id,ordinal));
+CREATE TABLE IF NOT EXISTS experiment_decision_evidence(decision_id TEXT NOT NULL REFERENCES experiment_decision(id),
+ fact TEXT NOT NULL,pin_id INTEGER NOT NULL REFERENCES experiment_pin(id),ordinal INTEGER NOT NULL,PRIMARY KEY(decision_id,ordinal));";
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
@@ -75,6 +81,38 @@ pub(crate) enum Command {
         #[arg(long)]
         apply: bool,
     },
+}
+
+pub(crate) struct SaveVariant {
+    pub set: Setup,
+    pub unset: Vec<String>,
+    pub requires: Vec<String>,
+    pub from: Option<usize>,
+    pub result: Option<SaveResult>,
+}
+
+pub(crate) struct SaveResult {
+    pub verdict: String,
+    pub metrics: Setup,
+    pub refs: Vec<String>,
+}
+
+pub(crate) struct DecisionEvidence {
+    pub fact: String,
+    pub reference: String,
+}
+
+pub(crate) struct SaveDecision {
+    pub summary: String,
+    pub limits: String,
+    pub next_check: String,
+    pub evidence: Vec<DecisionEvidence>,
+}
+
+pub(crate) struct SaveInput {
+    pub base: Option<String>,
+    pub variants: Vec<SaveVariant>,
+    pub decision: Option<SaveDecision>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -257,6 +295,363 @@ fn results(db: &Connection, root: &Path, setup: &str, limit: u32) -> Result<Vec<
             "evidence_state":if failures.is_empty(){"verified"}else{"stale"},"evidence_failures":failures}));
     }
     Ok(outcome)
+}
+
+pub(crate) fn recovery_snapshot(db: &Connection, root: &Path) -> Result<Value> {
+    const HEAD_LIMIT: u32 = 1;
+    const REVISION_LIMIT: usize = 3;
+    const RESULT_LIMIT: u32 = 1;
+
+    let mut statement = db.prepare("SELECT id,parent,setup_sha256 FROM experiment_revision r WHERE NOT EXISTS(SELECT 1 FROM experiment_revision c WHERE c.parent=r.id) ORDER BY seq DESC LIMIT ?1")?;
+    let heads = statement
+        .query_map([HEAD_LIMIT], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut recovered = Vec::with_capacity(heads.len());
+    for (head, parent, setup_sha256) in heads {
+        let mut cursor = Some(head.clone());
+        let mut revisions = Vec::new();
+        while revisions.len() < REVISION_LIMIT {
+            let Some(id) = cursor else { break };
+            let revision = get(db, &id)?;
+            cursor = revision.parent.clone();
+            let recorded = results(db, root, &revision.setup_sha256, RESULT_LIMIT)?;
+            revisions.push(json!({"revision":revision,"results":recorded}));
+        }
+        recovered.push(json!({
+            "id":head,
+            "parent":parent,
+            "setup_sha256":setup_sha256,
+            "revisions":revisions
+        }));
+    }
+    Ok(json!({"heads":recovered}))
+}
+
+pub(crate) fn latest_decision(db: &Connection, root: &Path) -> Result<Option<Value>> {
+    let has_decision_table = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='experiment_decision')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_decision_table {
+        return Ok(None);
+    }
+    let decision: Option<(String, String, String, String)> = db
+        .query_row(
+            "SELECT id,summary,limits,next_check FROM experiment_decision ORDER BY seq DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, summary, limits, next_check)) = decision else {
+        return Ok(None);
+    };
+
+    let revisions = db
+        .prepare("SELECT revision_id FROM experiment_decision_revision WHERE decision_id=?1 ORDER BY ordinal")?
+        .query_map([&id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for revision in &revisions {
+        get(db, revision)?;
+    }
+    let rows = db
+        .prepare("SELECT e.fact,p.ref,p.sha256 FROM experiment_decision_evidence e JOIN experiment_pin p ON p.id=e.pin_id WHERE e.decision_id=?1 ORDER BY e.ordinal")?
+        .query_map([&id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let evidence_payload = rows
+        .iter()
+        .map(|(fact, reference, sha256)| json!({"fact":fact,"ref":reference,"sha256":sha256}))
+        .collect::<Vec<_>>();
+    ensure!(
+        hash(json!({
+            "revisions":revisions,
+            "summary":summary,
+            "limits":limits,
+            "next_check":next_check,
+            "evidence":evidence_payload
+        })) == id,
+        "corrupt experiment decision {id}"
+    );
+    let mut evidence = Vec::with_capacity(rows.len());
+    for (fact, reference, sha256) in rows {
+        let pin = Pin {
+            locator: reference.clone(),
+            sha256,
+            role: None,
+            focus: None,
+        };
+        let checked = pin.verify(root).ok();
+        let original = checked
+            .as_ref()
+            .filter(|excerpt| excerpt.bytes.len() <= 6 * 1024)
+            .and_then(|excerpt| {
+                std::str::from_utf8(&excerpt.bytes)
+                    .ok()
+                    .map(|text| json!({"first":excerpt.first,"last":excerpt.last,"text":text}))
+            });
+        evidence.push(json!({
+            "fact":fact,
+            "ref":reference,
+            "state":if checked.is_some() { "verified" } else { "stale" },
+            "original":original
+        }));
+    }
+    Ok(Some(json!({
+        "id":id,
+        "revisions":revisions,
+        "summary":summary,
+        "limits":limits,
+        "next_check":next_check,
+        "evidence":evidence
+    })))
+}
+
+pub(crate) fn decision_variants(
+    db: &Connection,
+    decision: &Value,
+) -> Result<(Vec<Value>, Option<Value>)> {
+    let ids = decision["revisions"]
+        .as_array()
+        .context("decision revision IDs are missing")?;
+    let ids = ids
+        .iter()
+        .map(|id| id.as_str().context("decision revision ID must be a string"))
+        .collect::<Result<Vec<_>>>()?;
+    let mut external_parents = BTreeSet::new();
+    let rows = ids.iter().map(|id| {
+        let revision = get(db, id)?;
+        if let Some(parent) = &revision.parent
+            && !ids.contains(&parent.as_str())
+        {
+            external_parents.insert(parent.clone());
+        }
+        let recorded: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM experiment_result WHERE revision=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(json!({"id":id,"parent":revision.parent,"set":revision.patch.set,"unset":revision.patch.unset,"recorded":recorded}))
+    }).collect::<Result<Vec<_>>>()?;
+    let common_base = if external_parents.len() == 1 {
+        let parent = external_parents.first().expect("one common parent");
+        Some(json!({"id":parent,"setup":resolve(db, parent)?}))
+    } else {
+        None
+    };
+    Ok((rows, common_base))
+}
+
+fn record(
+    db: &Connection,
+    root: &Path,
+    revision: &str,
+    verdict: &str,
+    metrics: &Setup,
+    refs: &[String],
+) -> Result<Value> {
+    ensure!(!verdict.trim().is_empty(), "verdict must have content");
+    get(db, revision)?;
+    let metrics = json!(metrics);
+    let mut pins = Vec::new();
+    let mut seen = BTreeSet::new();
+    for locator in refs {
+        let pin = Pin::new(root, locator.clone(), None)?;
+        if seen.insert((pin.locator.clone(), pin.sha256.clone())) {
+            pins.push(pin);
+        }
+    }
+    let id = hash(json!({"revision":revision,"verdict":verdict,"metrics":metrics,"refs":pins}));
+    db.execute(
+        "INSERT OR IGNORE INTO experiment_result(id,revision,verdict,metrics) VALUES(?1,?2,?3,?4)",
+        params![id, revision, verdict, canonical(&metrics)],
+    )?;
+    let stored: (String, String, String) = db.query_row(
+        "SELECT revision,verdict,metrics FROM experiment_result WHERE id=?1",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        stored == (revision.to_owned(), verdict.to_owned(), canonical(&metrics)),
+        "result digest conflict"
+    );
+    for (ordinal, pin) in pins.iter().enumerate() {
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_pin(ref,sha256) VALUES(?1,?2)",
+            params![pin.locator, pin.sha256],
+        )?;
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_result_pin(result_id,pin_id,ordinal) SELECT ?1,id,?2 FROM experiment_pin WHERE ref=?3 AND sha256=?4",
+            params![id, ordinal, pin.locator, pin.sha256],
+        )?;
+    }
+    let stored_pins = db
+        .prepare("SELECT p.ref,p.sha256 FROM experiment_pin p JOIN experiment_result_pin rp ON p.id=rp.pin_id WHERE rp.result_id=?1 ORDER BY rp.ordinal")?
+        .query_map([&id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let expected_pins = pins
+        .iter()
+        .map(|pin| (pin.locator.clone(), pin.sha256.clone()))
+        .collect::<Vec<_>>();
+    ensure!(stored_pins == expected_pins, "result evidence conflict");
+    Ok(json!({
+        "id":id,
+        "revision":revision,
+        "verdict":verdict,
+        "metrics":metrics,
+        "refs":pins,
+        "evidence_state":"verified",
+        "evidence_failures":[]
+    }))
+}
+
+fn store_decision(
+    db: &Connection,
+    root: &Path,
+    revisions: &[String],
+    decision: SaveDecision,
+) -> Result<String> {
+    let evidence = decision
+        .evidence
+        .into_iter()
+        .map(|item| Ok((item.fact, Pin::new(root, item.reference, None)?)))
+        .collect::<Result<Vec<_>>>()?;
+    let id = hash(json!({
+        "revisions":revisions,
+        "summary":decision.summary,
+        "limits":decision.limits,
+        "next_check":decision.next_check,
+        "evidence":evidence.iter().map(|(fact,pin)|json!({"fact":fact,"ref":pin.locator,"sha256":pin.sha256})).collect::<Vec<_>>()
+    }));
+    db.execute(
+        "INSERT OR IGNORE INTO experiment_decision(id,summary,limits,next_check) VALUES(?1,?2,?3,?4)",
+        params![id, decision.summary, decision.limits, decision.next_check],
+    )?;
+    let stored: (String, String, String) = db.query_row(
+        "SELECT summary,limits,next_check FROM experiment_decision WHERE id=?1",
+        [&id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        stored == (decision.summary, decision.limits, decision.next_check),
+        "decision digest conflict"
+    );
+    for (ordinal, revision) in revisions.iter().enumerate() {
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_decision_revision(decision_id,revision_id,ordinal) VALUES(?1,?2,?3)",
+            params![id, revision, ordinal],
+        )?;
+    }
+    let stored_revisions = db
+        .prepare("SELECT revision_id FROM experiment_decision_revision WHERE decision_id=?1 ORDER BY ordinal")?
+        .query_map([&id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(stored_revisions == revisions, "decision revision conflict");
+
+    for (ordinal, (fact, pin)) in evidence.iter().enumerate() {
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_pin(ref,sha256) VALUES(?1,?2)",
+            params![pin.locator, pin.sha256],
+        )?;
+        db.execute(
+            "INSERT OR IGNORE INTO experiment_decision_evidence(decision_id,fact,pin_id,ordinal) SELECT ?1,?2,id,?3 FROM experiment_pin WHERE ref=?4 AND sha256=?5",
+            params![id, fact, ordinal, pin.locator, pin.sha256],
+        )?;
+    }
+    let stored_evidence = db
+        .prepare("SELECT e.fact,p.ref,p.sha256 FROM experiment_decision_evidence e JOIN experiment_pin p ON p.id=e.pin_id WHERE e.decision_id=?1 ORDER BY e.ordinal")?
+        .query_map([&id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let expected_evidence = evidence
+        .iter()
+        .map(|(fact, pin)| (fact.clone(), pin.locator.clone(), pin.sha256.clone()))
+        .collect::<Vec<_>>();
+    ensure!(
+        stored_evidence == expected_evidence,
+        "decision evidence conflict"
+    );
+    Ok(id)
+}
+
+pub(crate) fn save(db: &mut Connection, root: &Path, input: SaveInput) -> Result<Value> {
+    ensure!(
+        (1..=8).contains(&input.variants.len()),
+        "variants must contain 1 to 8 items"
+    );
+    ensure_schema(db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let SaveInput {
+        base,
+        variants,
+        decision,
+    } = input;
+    let mut revisions: Vec<Revision> = Vec::with_capacity(variants.len());
+    for variant in variants {
+        let parent = match variant.from {
+            Some(from) => Some(
+                revisions
+                    .get(from)
+                    .context("from must refer to an earlier variant")?
+                    .id
+                    .clone(),
+            ),
+            None => base.clone(),
+        };
+        let mut setup = parent
+            .as_deref()
+            .map(|id| resolve(&tx, id))
+            .transpose()?
+            .unwrap_or_default();
+        let revision = revision(
+            parent,
+            &mut setup,
+            Patch {
+                set: variant.set,
+                unset: variant.unset,
+                requires: variant.requires,
+            },
+        )?;
+        insert(&tx, &revision)?;
+        if let Some(result) = variant.result {
+            record(
+                &tx,
+                root,
+                &revision.id,
+                &result.verdict,
+                &result.metrics,
+                &result.refs,
+            )?;
+        }
+        revisions.push(revision);
+    }
+    let revision_ids = revisions
+        .iter()
+        .map(|revision| revision.id.clone())
+        .collect::<Vec<_>>();
+    let decision_id = decision
+        .map(|decision| store_decision(&tx, root, &revision_ids, decision))
+        .transpose()?;
+    tx.commit()?;
+    Ok(json!({"revisions":revision_ids,"decision":decision_id}))
 }
 
 fn rebase(
@@ -457,50 +852,11 @@ pub(crate) fn execute(db: &mut Connection, root: &Path, command: Command) -> Res
             metrics,
             refs,
         } => {
-            ensure!(!verdict.trim().is_empty(), "verdict must have content");
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            get(&tx, &revision)?;
-            let metrics = json!(config(&metrics)?);
-            let mut pins = Vec::new();
-            let mut seen = BTreeSet::new();
-            for locator in refs {
-                let pin = Pin::new(root, locator, None)?;
-                if seen.insert((pin.locator.clone(), pin.sha256.clone())) {
-                    pins.push(pin);
-                }
-            }
-            let id =
-                hash(json!({"revision":revision,"verdict":verdict,"metrics":metrics,"refs":pins}));
-            tx.execute("INSERT OR IGNORE INTO experiment_result(id,revision,verdict,metrics) VALUES(?1,?2,?3,?4)",params![id,revision,verdict,canonical(&metrics)])?;
-            let stored: (String, String, String) = tx.query_row(
-                "SELECT revision,verdict,metrics FROM experiment_result WHERE id=?1",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
-            ensure!(
-                stored == (revision.clone(), verdict.clone(), canonical(&metrics)),
-                "result digest conflict"
-            );
-            for (ordinal, pin) in pins.iter().enumerate() {
-                tx.execute(
-                    "INSERT OR IGNORE INTO experiment_pin(ref,sha256) VALUES(?1,?2)",
-                    params![pin.locator, pin.sha256],
-                )?;
-                tx.execute("INSERT OR IGNORE INTO experiment_result_pin(result_id,pin_id,ordinal) SELECT ?1,id,?2 FROM experiment_pin WHERE ref=?3 AND sha256=?4",params![id,ordinal,pin.locator,pin.sha256])?;
-            }
-            let stored=tx.prepare("SELECT p.ref,p.sha256 FROM experiment_pin p JOIN experiment_result_pin rp ON p.id=rp.pin_id WHERE rp.result_id=?1 ORDER BY rp.ordinal")?
-                .query_map([&id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            ensure!(
-                stored.iter().eq(pins
-                    .iter()
-                    .map(|p| (&p.locator, &p.sha256))
-                    .map(|(a, b)| (a.clone(), b.clone()))
-                    .collect::<Vec<_>>()
-                    .iter()),
-                "result evidence conflict"
-            );
+            let metrics = config(&metrics)?;
+            let output = record(&tx, root, &revision, &verdict, &metrics, &refs)?;
             tx.commit()?;
-            json!({"id":id,"revision":revision,"verdict":verdict,"metrics":metrics,"refs":pins,"evidence_state":"verified","evidence_failures":[]})
+            output
         }
     };
     Ok(output)

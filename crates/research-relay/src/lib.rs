@@ -1,4 +1,6 @@
 mod comparison;
+mod discovery;
+pub use discovery::discover;
 mod lineage;
 pub mod mcp;
 mod source;
@@ -519,6 +521,23 @@ pub fn search_findings(path: &Path, query: &str, count: u32) -> Result<Value> {
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({"findings":findings,"more":more}))
+}
+
+/// Read one bounded lineage head with its recent ancestor results.
+pub fn recent_lineage(path: &Path, root: &Path) -> Result<Value> {
+    if !path.try_exists()? {
+        return Ok(json!({"heads":[]}));
+    }
+    let db = connect(path, false)?;
+    let has_lineage = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='experiment_revision')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_lineage {
+        return Ok(json!({"heads":[]}));
+    }
+    lineage::recovery_snapshot(&db, root)
 }
 
 fn describe(db: &Connection, entry: &Entry) -> Result<Value> {
@@ -1358,9 +1377,18 @@ fn recover(profile: &Path, view: Brief, replay: comparison::Replay<'_>) -> Resul
 
 /// Open the exact finding returned by search, even when several findings share a topic.
 pub fn prove_finding(profile: &Path, id: &str) -> Result<String> {
+    prove_finding_with_limit(profile, id, DEFAULT_EVIDENCE_BYTES)
+}
+
+/// Verify and render a finding's original evidence within a caller-supplied byte budget.
+pub fn prove_finding_with_limit(profile: &Path, id: &str, max_bytes: usize) -> Result<String> {
     ensure!(
         !id.trim().is_empty() && id.len() <= 4096,
         "invalid finding ID"
+    );
+    ensure!(
+        (1..=DEFAULT_EVIDENCE_BYTES).contains(&max_bytes),
+        "max_bytes must be between 1 and {DEFAULT_EVIDENCE_BYTES}"
     );
     recover(
         profile,
@@ -1368,7 +1396,7 @@ pub fn prove_finding(profile: &Path, id: &str) -> Result<String> {
             id: Some(id.to_owned()),
             text: true,
             proof: true,
-            max_bytes: DEFAULT_EVIDENCE_BYTES,
+            max_bytes,
             ..Default::default()
         },
         comparison::Replay::All,

@@ -29,6 +29,8 @@ Use the `agent-dispatcher` skill for queued execution and the `tmp-ttl` skill fo
 
 ## Answer a new question
 
+When `relay_recover` is available, start with short phrases for the decision, its measurements, and any failed alternative. The reply includes recent experiment changes and source-checked findings. Open an exact finding or revision if you need additional evidence. Treat a proposed revision as a plan until it has a recorded result with verified references.
+
 On a project-scoped MCP server, use `relay_search` when you know the question but lack an exact finding. Search for a short literal phrase and open the selected ID with `relay_prove_finding` before using the result.
 
 For an indexed topic, start with `relay_evidence` in `proof` mode. Use `relay_read_source` to open relevant original lines. Cite those lines and preserve the conditions on the result. If search has no evidence, inspect the primary sources. To make a verified decision discoverable for the next agent, index its original lines with `agent-toolkit --project ROOT research publish`. The separate `research_relay_discovery` tool handles legacy context receipts and comparison draft checks.

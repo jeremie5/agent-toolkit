@@ -53,7 +53,7 @@ fn tool(
     })
 }
 
-/// Definitions for the eight named experiment tools.
+/// Definitions for the named experiment tools.
 pub fn tool_definitions() -> Vec<Value> {
     vec![
         tool(
@@ -102,6 +102,58 @@ pub fn tool_definitions() -> Vec<Value> {
                 "refs": strings_schema()
             }),
             &["revision", "verdict", "metrics", "refs"],
+            false,
+        ),
+        tool(
+            "experiment_save",
+            "Save ordered setup variants, optional measured results, and one cited decision with a next measurement for its stated limits.",
+            json!({
+                "base": {"type":["string","null"], "maxLength":MAX_STRING_LENGTH, "description":"Exact parent revision from discovery. Each variant inherits its setup and supplies only changed settings."},
+                "variants": {
+                    "type":"array", "minItems":1, "maxItems":8,
+                    "items": {
+                        "type":"object", "additionalProperties":false, "required":["set"],
+                        "properties": {
+                            "set": object_schema(),
+                            "unset": strings_schema(),
+                            "requires": strings_schema(),
+                            "from": {"type":"integer", "minimum":0, "maximum":7, "description":"Earlier variant row index (zero-based); omitted variants use base."},
+                            "result": {
+                                "type":"object", "additionalProperties":false,
+                                "required":["verdict","metrics","refs"],
+                                "properties": {
+                                    "verdict": string_schema(),
+                                    "metrics": object_schema(),
+                                    "refs": {"type":"array", "maxItems":MAX_ARRAY_ITEMS, "items":string_schema(), "description":"Use original source-file citations such as reports/run.csv#L2-L4, not finding or index IDs."}
+                                }
+                            }
+                        }
+                    }
+                },
+                "decision": {
+                    "type":"object", "additionalProperties":false,
+                    "description":"At most 16 evidence refs; summary, limits, next_check, evidence facts, and exact ref locators total at most 3500 UTF-8 bytes.",
+                    "required":["summary","limits","next_check","evidence"],
+                    "properties": {
+                        "summary": string_schema(),
+                        "limits": {"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Measured conditions and the most important gap for adoption."},
+                        "next_check": {"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Smallest check that closes an adoption gap. State the changed condition, inherited constraints and controls that still apply, and measurable pass criteria for the combined setup. Include what must pass before advancing. When transfer from fixtures or models is the gap, use a representative input or operating condition."},
+                        "evidence": {
+                            "type":"array", "maxItems":16,
+                            "description":"Source state checks whether the pinned bytes still match; it does not assess whether a fact supports a claim.",
+                            "items": {
+                                "type":"object", "additionalProperties":false,
+                                "required":["fact","ref"],
+                                "properties":{
+                                    "fact":{"type":"string","minLength":1,"maxLength":MAX_STRING_LENGTH,"description":"Keep decisive measured facts, including failed controls or constraints that affect adoption."},
+                                    "ref":{"type":"string", "minLength":1, "maxLength":MAX_STRING_LENGTH, "description":"Original source-file citation such as reports/run.csv#L2-L4, not a finding or index ID. State checks the pinned bytes, not the claim's interpretation."}
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            &["variants"],
             false,
         ),
         tool(
@@ -223,6 +275,203 @@ fn strings(value: Option<&Value>, name: &str) -> Result<Vec<String>> {
         .enumerate()
         .map(|(index, value)| string(value, &format!("{name}[{index}]")))
         .collect()
+}
+
+fn save_input(arguments: &Value) -> Result<lineage::SaveInput> {
+    let args = arguments
+        .as_object()
+        .context("tool arguments must be a JSON object")?;
+    ensure!(
+        args.keys()
+            .all(|key| matches!(key.as_str(), "base" | "variants" | "decision")),
+        "unexpected save argument"
+    );
+    let base = optional_string(args.get("base"), "base")?;
+    let values = args
+        .get("variants")
+        .and_then(Value::as_array)
+        .context("variants must be an array")?;
+    ensure!(
+        (1..=8).contains(&values.len()),
+        "variants must contain 1 to 8 items"
+    );
+    let mut variants = Vec::with_capacity(values.len());
+    for (index, value) in values.iter().enumerate() {
+        let fields = object(value, &format!("variants[{index}]"))?;
+        ensure!(
+            fields.keys().all(|key| matches!(
+                key.as_str(),
+                "set" | "unset" | "requires" | "from" | "result"
+            )),
+            "unexpected variant argument"
+        );
+        let set_value = fields.get("set").context("variant set is required")?;
+        let set = object(set_value, &format!("variants[{index}].set"))?;
+        for key in set.keys() {
+            ensure!(!key.trim().is_empty(), "set keys must not be empty");
+        }
+        let unset = strings(fields.get("unset"), "unset")?;
+        let requires = strings(fields.get("requires"), "requires")?;
+        ensure!(
+            unset
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == unset.len(),
+            "unset must not contain duplicate keys"
+        );
+        ensure!(
+            requires
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == requires.len(),
+            "requires must not contain duplicate keys"
+        );
+        let mut conflicts = unset
+            .iter()
+            .filter(|key| set.contains_key(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        conflicts.sort();
+        ensure!(
+            conflicts.is_empty(),
+            "keys cannot appear in both set and unset: {}",
+            conflicts.join(", ")
+        );
+        let from = fields
+            .get("from")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .filter(|from| *from < index)
+                    .context("from must name an earlier variant index")
+            })
+            .transpose()?;
+        let result = fields
+            .get("result")
+            .map(|value| -> Result<lineage::SaveResult> {
+                let result = object(value, &format!("variants[{index}].result"))?;
+                ensure!(
+                    result
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "verdict" | "metrics" | "refs")),
+                    "unexpected result argument"
+                );
+                let verdict = string(
+                    result
+                        .get("verdict")
+                        .context("result verdict is required")?,
+                    "verdict",
+                )?;
+                let metrics = object(
+                    result
+                        .get("metrics")
+                        .context("result metrics are required")?,
+                    "metrics",
+                )?;
+                let refs = strings(
+                    Some(result.get("refs").context("result refs are required")?),
+                    "refs",
+                )?;
+                Ok(lineage::SaveResult {
+                    verdict,
+                    metrics: serde_json::from_value(Value::Object(metrics.clone()))?,
+                    refs,
+                })
+            })
+            .transpose()?;
+        variants.push(lineage::SaveVariant {
+            set: serde_json::from_value(Value::Object(set.clone()))?,
+            unset,
+            requires,
+            from,
+            result,
+        });
+    }
+
+    let decision = args
+        .get("decision")
+        .map(|value| -> Result<lineage::SaveDecision> {
+            let fields = object(value, "decision")?;
+            ensure!(
+                fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "summary" | "limits" | "next_check" | "evidence"
+                    )
+                }),
+                "unexpected decision argument"
+            );
+            let summary = string(
+                fields
+                    .get("summary")
+                    .context("decision summary is required")?,
+                "summary",
+            )?;
+            let limits = string(
+                fields
+                    .get("limits")
+                    .context("decision limits are required")?,
+                "limits",
+            )?;
+            let next_check = string(
+                fields
+                    .get("next_check")
+                    .context("decision next_check is required")?,
+                "next_check",
+            )?;
+            let evidence = fields
+                .get("evidence")
+                .and_then(Value::as_array)
+                .context("decision evidence must be an array")?;
+            ensure!(
+                evidence.len() <= 16,
+                "decision evidence has more than 16 refs"
+            );
+            let mut total_text_bytes = summary.len() + limits.len() + next_check.len();
+            let evidence = evidence
+                .iter()
+                .enumerate()
+                .map(|(index, value)| -> Result<lineage::DecisionEvidence> {
+                    let evidence = object(value, &format!("decision.evidence[{index}]"))?;
+                    ensure!(
+                        evidence
+                            .keys()
+                            .all(|key| matches!(key.as_str(), "fact" | "ref")),
+                        "unexpected decision evidence argument"
+                    );
+                    let fact = string(
+                        evidence.get("fact").context("evidence fact is required")?,
+                        "fact",
+                    )?;
+                    let reference = string(
+                        evidence.get("ref").context("evidence ref is required")?,
+                        "ref",
+                    )?;
+                    total_text_bytes += fact.len() + reference.len();
+                    Ok(lineage::DecisionEvidence { fact, reference })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(
+                total_text_bytes <= 3500,
+                "decision text and evidence refs exceed 3500 UTF-8 bytes"
+            );
+            Ok(lineage::SaveDecision {
+                summary,
+                limits,
+                next_check,
+                evidence,
+            })
+        })
+        .transpose()?;
+
+    Ok(lineage::SaveInput {
+        base,
+        variants,
+        decision,
+    })
 }
 
 fn limit(value: Option<&Value>, name: &str) -> Result<u32> {
@@ -448,6 +697,12 @@ pub fn call_tool(
     name: &str,
     arguments: &Value,
 ) -> Result<Value> {
+    if name == "experiment_save" {
+        let input = save_input(arguments)?;
+        let (db_path, root) = paths(db_path, source_root, true)?;
+        let mut db = connect(&db_path, true)?;
+        return lineage::save(&mut db, &root, input);
+    }
     let arguments = validate_arguments(name, arguments)?;
     let command = command(name, &arguments)?;
     let write = matches!(name, "experiment_commit" | "experiment_record")
@@ -529,5 +784,154 @@ mod tests {
             assert!(limit(Some(&invalid), "limit").is_err());
         }
         assert_eq!(limit(Some(&json!(100)), "limit").unwrap(), 100);
+    }
+
+    #[test]
+    fn experiment_save_replays_idempotently_and_reads_latest_cited_decision() {
+        let temp = TempRoot::new();
+        let root = temp.0.join("evidence");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("measurement.txt"), "Measured p95 was 12 ms.\n").unwrap();
+        let db = temp.0.join("state/experiments.sqlite3");
+        let arguments = json!({
+            "base": null,
+            "variants": [
+                {
+                    "set":{"workers":8},
+                    "result":{
+                        "verdict":"measured",
+                        "metrics":{"p95_ms":12},
+                        "refs":["measurement.txt#L1"]
+                    }
+                },
+                {"from":0,"set":{"workers":4}}
+            ],
+            "decision":{
+                "summary":"The four-worker variant is the current candidate.",
+                "limits":"Only the fixed workload was measured.",
+                "next_check":"Repeat with the larger workload.",
+                "evidence":[
+                    {"fact":"The control p95 was 12 ms.","ref":"measurement.txt#L1"}
+                ]
+            }
+        });
+
+        let first = call_tool(&db, &root, "experiment_save", &arguments).unwrap();
+        let replay = call_tool(&db, &root, "experiment_save", &arguments).unwrap();
+        assert_eq!(first, replay);
+        let revision_ids = first["revisions"].as_array().unwrap();
+        assert_eq!(revision_ids.len(), 2);
+        assert_ne!(revision_ids[0], revision_ids[1]);
+        assert!(first["decision"].as_str().is_some());
+
+        let result = call_tool(
+            &db,
+            &root,
+            "experiment_results",
+            &json!({"revision":revision_ids[0]}),
+        )
+        .unwrap();
+        assert_eq!(result["results"].as_array().unwrap().len(), 1);
+        assert_eq!(result["results"][0]["evidence_state"], "verified");
+
+        let (db, root) = paths(&db, &root, false).unwrap();
+        let connection = connect(&db, false).unwrap();
+        let decision_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM experiment_decision", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let revision_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM experiment_revision", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let result_count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM experiment_result", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!((decision_count, revision_count, result_count), (1, 2, 1));
+        let latest = lineage::latest_decision(&connection, &root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(latest["id"], first["decision"]);
+        assert_eq!(latest["revisions"], first["revisions"]);
+        assert_eq!(latest["evidence"][0]["fact"], "The control p95 was 12 ms.");
+        assert_eq!(latest["evidence"][0]["ref"], "measurement.txt#L1");
+        assert_eq!(latest["evidence"][0]["state"], "verified");
+
+        fs::write(root.join("measurement.txt"), "Changed measurement.\n").unwrap();
+        let stale = lineage::latest_decision(&connection, &root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stale["evidence"][0]["state"], "stale");
+    }
+
+    #[test]
+    fn experiment_save_rolls_back_variants_results_and_decision_after_late_pin_failure() {
+        let temp = TempRoot::new();
+        let root = temp.0.join("evidence");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("measurement.txt"), "Measured p95 was 12 ms.\n").unwrap();
+        let db = temp.0.join("state/experiments.sqlite3");
+        let arguments = json!({
+            "variants":[
+                {
+                    "set":{"workers":8},
+                    "result":{
+                        "verdict":"measured",
+                        "metrics":{"p95_ms":12},
+                        "refs":["measurement.txt#L1"]
+                    }
+                },
+                {
+                    "from":0,
+                    "set":{"workers":4},
+                    "result":{
+                        "verdict":"measured",
+                        "metrics":{"p95_ms":11},
+                        "refs":["missing.txt#L1"]
+                    }
+                }
+            ],
+            "decision":{
+                "summary":"Candidate saved after its measurement.",
+                "limits":"The fixture workload is narrow.",
+                "next_check":"Measure a second workload.",
+                "evidence":[
+                    {"fact":"The control p95 was 12 ms.","ref":"measurement.txt#L1"}
+                ]
+            }
+        });
+
+        assert!(call_tool(&db, &root, "experiment_save", &arguments).is_err());
+        let heads = call_tool(&db, &root, "experiment_heads", &json!({})).unwrap();
+        assert_eq!(heads["heads"].as_array().unwrap().len(), 0);
+        let (db, _) = paths(&db, &root, false).unwrap();
+        let connection = connect(&db, false).unwrap();
+        for table in [
+            "experiment_revision",
+            "experiment_result",
+            "experiment_decision",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "unexpected persisted rows in {table}");
+        }
+    }
+
+    #[test]
+    fn latest_decision_handles_databases_without_the_new_table() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let root = TempRoot::new();
+
+        assert_eq!(
+            lineage::latest_decision(&connection, &root.0).unwrap(),
+            None
+        );
     }
 }
