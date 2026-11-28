@@ -457,8 +457,6 @@ fn resume_hands_off_a_checked_draft_path_and_rejects_changed_bytes() {
     let applied = research(root, &state, &["resume", "--apply"]);
     assert!(applied.contains("Applied verified draft patch | draft.patch"));
     assert!(applied.contains("Saved verification | python3 check.py"));
-    assert_eq!(
-        std::fs::read_to_string(root.join("values.py")).unwrap(),
-        "value = 2\n"
-    );
+    let applied_source = std::fs::read_to_string(root.join("values.py")).unwrap();
+    assert_eq!(applied_source.replace("\r\n", "\n"), "value = 2\n");
 }
