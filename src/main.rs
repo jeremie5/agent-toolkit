@@ -1,6 +1,7 @@
 mod mcp;
 
 use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -57,31 +58,41 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os();
     let executable = args.next().unwrap_or_else(|| "agent-toolkit".into());
     let mut args: Vec<OsString> = args.collect();
-    let mut explicit = false;
     let mut state = None;
-    if args.first().is_some_and(|arg| arg == "--state-dir") {
-        ensure!(args.len() >= 2, "--state-dir needs a path");
+    let mut project = None;
+    while let Some(argument) = args.first().and_then(|arg| arg.to_str()) {
+        let (flag, value) = match argument.split_once('=') {
+            Some((flag, value)) => (flag, Some(OsString::from(value))),
+            None => (argument, None),
+        };
+        let (option, target) = match flag {
+            "--state-dir" => ("--state-dir", &mut state),
+            "--project" => ("--project", &mut project),
+            _ => break,
+        };
+        ensure!(target.is_none(), "{option} was supplied more than once");
         args.remove(0);
-        let path = args.remove(0);
-        ensure!(!path.is_empty(), "--state-dir needs a path");
-        state = Some(PathBuf::from(path));
-        explicit = true;
-    } else if let Some(path) = args
-        .first()
-        .and_then(|arg| arg.to_str())
-        .and_then(|arg| arg.strip_prefix("--state-dir="))
-    {
-        ensure!(!path.is_empty(), "--state-dir needs a path");
-        state = Some(PathBuf::from(path));
-        args.remove(0);
-        explicit = true;
+        let value = match value {
+            Some(value) => value,
+            None => {
+                ensure!(!args.is_empty(), "{option} needs a path");
+                args.remove(0)
+            }
+        };
+        ensure!(!value.is_empty(), "{option} needs a path");
+        *target = Some(PathBuf::from(value));
     }
+    let explicit = state.is_some();
     let command = if args.is_empty() {
         "--help".into()
     } else {
         args.remove(0)
     };
     if command == "__exec" {
+        ensure!(
+            project.is_none(),
+            "--project does not apply to Dispatcher workers"
+        );
         // systemd invokes the current executable with the dispatcher's exact state path.
         args.insert(0, command);
         if let Some(path) = state {
@@ -93,7 +104,7 @@ fn main() -> Result<()> {
     match command.to_str() {
         Some("--help" | "-h" | "help") => {
             println!(
-                "agent-toolkit [--state-dir PATH] COMMAND\n\n  dispatch  Queue and supervise authorized jobs\n  ledger    Run Goal Ledger hooks and its MCP server\n  lease     Create and manage expiring temporary directories\n  research  Store and retrieve research evidence\n  mcp       Serve the toolkit over stdio\n  platform  Show the operating system and state directory"
+                "agent-toolkit [--state-dir PATH] [--project ROOT] COMMAND\n\n  dispatch  Queue and supervise authorized jobs\n  ledger    Run Goal Ledger hooks and its MCP server\n  lease     Create and manage expiring temporary directories\n  research  Store and retrieve research evidence\n  mcp       Serve the toolkit over stdio\n  platform  Show the operating system and state directory\n\nUse --project with research, mcp, or platform to select an isolated research store."
             );
             return Ok(());
         }
@@ -112,6 +123,9 @@ fn main() -> Result<()> {
     } else {
         std::env::current_dir()?.join(state)
     };
+    if let Some(project) = project {
+        return run_project(&state, &project, &command, args);
+    }
     match command.to_str() {
         Some("dispatch") => agent_dispatcher::run(with_state(
             "agent-dispatcher",
@@ -151,7 +165,7 @@ fn main() -> Result<()> {
                 args.is_empty(),
                 "usage: agent-toolkit [--state-dir PATH] mcp"
             );
-            mcp::run(&state)
+            mcp::run(&state, None)
         }
         Some("platform") => {
             ensure!(args.is_empty(), "usage: agent-toolkit platform");
@@ -162,5 +176,66 @@ fn main() -> Result<()> {
             Ok(())
         }
         _ => bail!("unknown command {:?}; see agent-toolkit --help", command),
+    }
+}
+
+fn run_project(state: &Path, root: &Path, command: &OsStr, mut args: Vec<OsString>) -> Result<()> {
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("resolve project root {}", root.display()))?;
+    ensure!(root.is_dir(), "project root is not a directory");
+    let key = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
+    let state = state.join("projects").join(key);
+    let db = state.join("research/evidence.sqlite3");
+    match command.to_str() {
+        Some("research") => {
+            ensure!(
+                !has_option(&args, "--db") && !has_option(&args, "--root"),
+                "--project already selects --db and --root"
+            );
+            args.splice(
+                0..0,
+                [
+                    "research-relay".into(),
+                    "--db".into(),
+                    db.into_os_string(),
+                    "--root".into(),
+                    root.into_os_string(),
+                ],
+            );
+            research_relay::run(args)
+        }
+        Some("mcp") => {
+            ensure!(args.is_empty(), "usage: agent-toolkit --project ROOT mcp");
+            let directory =
+                tempfile::tempdir().context("create the project reader profile directory")?;
+            let reader = directory.path().join("reader.json");
+            std::fs::write(
+                &reader,
+                serde_json::to_vec(&serde_json::json!({"db": db, "root": root}))?,
+            )?;
+            mcp::run(
+                &state,
+                Some(mcp::ProjectReader {
+                    root: &root,
+                    profile: &reader,
+                }),
+            )
+        }
+        Some("platform") => {
+            ensure!(
+                args.is_empty(),
+                "usage: agent-toolkit --project ROOT platform"
+            );
+            println!(
+                "{}",
+                serde_json::json!({
+                    "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
+                    "state_dir": state, "project_root": root, "research_db": db
+                })
+            );
+            Ok(())
+        }
+        _ => bail!("--project is available with research, mcp, and platform"),
     }
 }

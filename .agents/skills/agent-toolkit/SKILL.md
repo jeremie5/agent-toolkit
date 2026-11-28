@@ -29,4 +29,6 @@ Use the `agent-dispatcher` skill for queued execution and the `tmp-ttl` skill fo
 
 ## Answer a new question
 
-For an indexed topic, start with `relay_evidence` in `proof` mode. Use `relay_read_source` to open the original lines needed for the decision. Cite those lines and preserve the conditions on the result. If the project has no indexed topic, inspect its primary sources. The separate `research_relay_discovery` tool handles legacy context receipts and comparison draft checks.
+On a project-scoped MCP server, use `relay_search` when you know the question but lack an exact finding. Search for a short literal phrase and open the selected ID with `relay_prove_finding` before using the result.
+
+For an indexed topic, start with `relay_evidence` in `proof` mode. Use `relay_read_source` to open relevant original lines. Cite those lines and preserve the conditions on the result. If search has no evidence, inspect the primary sources. To make a verified decision discoverable for the next agent, index its original lines with `agent-toolkit --project ROOT research publish`. The separate `research_relay_discovery` tool handles legacy context receipts and comparison draft checks.

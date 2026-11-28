@@ -23,6 +23,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run workspace tests
         run: cargo test --workspace --locked -- --test-threads=1
+      - name: Run the documented decision replay
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          awk '/^```bash$/{ block=1; next } /^```$/{ block=0 } block' docs/decision-replay.md | bash
 
   python-compatibility:
     name: Python compatibility suites

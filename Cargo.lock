@@ -30,6 +30,7 @@ dependencies = [
  "goal-ledger",
  "research-relay",
  "serde_json",
+ "sha2",
  "tempfile",
  "tmp-ttl",
 ]

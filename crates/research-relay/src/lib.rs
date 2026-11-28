@@ -152,7 +152,7 @@ struct Listing {
     count: u32,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Brief {
     #[arg(required_unless_present = "topic", conflicts_with = "topic")]
     id: Option<String>,
@@ -399,33 +399,7 @@ fn list(
         );
     }
     let descending = filter.after.is_none();
-    let order = if descending { "DESC" } else { "ASC" };
-    let sql = format!("SELECT {ENTRY} FROM entry e WHERE
-        (?1 IS NULL OR e.seq > ?1) AND (?2 IS NULL OR e.seq < ?2)
-        AND (?3 IS NULL OR EXISTS(SELECT 1 FROM tag WHERE id=e.id AND topic=?3))
-        AND (?4 IS NULL OR e.family=?4)
-        AND (?5 IS NULL OR instr(lower(e.result),lower(?5)) OR instr(lower(e.family),lower(?5)) OR instr(lower(e.id),lower(?5))
-          OR EXISTS(SELECT 1 FROM tag WHERE id=e.id AND instr(lower(topic),lower(?5))))
-        AND (?6 OR (e.kind!='routine' AND NOT EXISTS(SELECT 1 FROM entry c WHERE c.supersedes=e.id)))
-        AND (?7 IS NULL OR (EXISTS(SELECT 1 FROM tag t JOIN watch w USING(topic) WHERE t.id=e.id AND w.reader=?7)
-          AND NOT EXISTS(SELECT 1 FROM receipt r WHERE r.id=e.id AND r.reader=?7)))
-        ORDER BY e.seq {order} LIMIT ?8");
-    let mut entries = db
-        .prepare(&sql)?
-        .query_map(
-            params![
-                filter.after,
-                filter.before,
-                filter.topic,
-                filter.family,
-                filter.query,
-                filter.history,
-                reader,
-                filter.count + 1
-            ],
-            Entry::row,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut entries = matching_entries(db, &filter, reader)?;
     let more = entries.len() > filter.count as usize;
     entries.truncate(filter.count as usize);
     let cursor = entries.last().map(|e| e.seq);
@@ -470,6 +444,81 @@ fn list(
         );
     }
     Ok(())
+}
+
+fn matching_entries(db: &Connection, filter: &Listing, reader: Option<&str>) -> Result<Vec<Entry>> {
+    let order = if filter.after.is_none() {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let sql = format!("SELECT {ENTRY} FROM entry e WHERE
+        (?1 IS NULL OR e.seq > ?1) AND (?2 IS NULL OR e.seq < ?2)
+        AND (?3 IS NULL OR EXISTS(SELECT 1 FROM tag WHERE id=e.id AND topic=?3))
+        AND (?4 IS NULL OR e.family=?4)
+        AND (?5 IS NULL OR instr(lower(e.result),lower(?5)) OR instr(lower(e.family),lower(?5)) OR instr(lower(e.id),lower(?5))
+          OR EXISTS(SELECT 1 FROM tag WHERE id=e.id AND instr(lower(topic),lower(?5))))
+        AND (?6 OR (e.kind!='routine' AND NOT EXISTS(SELECT 1 FROM entry c WHERE c.supersedes=e.id)))
+        AND (?7 IS NULL OR (EXISTS(SELECT 1 FROM tag t JOIN watch w USING(topic) WHERE t.id=e.id AND w.reader=?7)
+          AND NOT EXISTS(SELECT 1 FROM receipt r WHERE r.id=e.id AND r.reader=?7)))
+        ORDER BY e.seq {order} LIMIT ?8");
+    Ok(db
+        .prepare(&sql)?
+        .query_map(
+            params![
+                filter.after,
+                filter.before,
+                filter.topic,
+                filter.family,
+                filter.query,
+                filter.history,
+                reader,
+                filter.count + 1
+            ],
+            Entry::row,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// Find candidate evidence by indexed text. Use proof to verify the source.
+pub fn search_findings(path: &Path, query: &str, count: u32) -> Result<Value> {
+    ensure!(
+        !query.trim().is_empty() && query.len() <= 256,
+        "query must contain 1 to 256 bytes"
+    );
+    ensure!((1..=20).contains(&count), "count must be between 1 and 20");
+    if !path.try_exists()? {
+        return Ok(json!({"findings":[],"more":false}));
+    }
+    let db = connect(path, false)?;
+    if !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='entry')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(json!({"findings":[],"more":false}));
+    }
+    let filter = Listing {
+        query: Some(query.trim().into()),
+        count,
+        topic: None,
+        family: None,
+        history: false,
+        after: None,
+        before: None,
+    };
+    let entries = matching_entries(&db, &filter, None)?;
+    let more = entries.len() > count as usize;
+    let findings = entries
+        .into_iter()
+        .take(count as usize)
+        .map(|entry| {
+            let topics = tags(&db, &entry.id)?;
+            let summary: String = entry.result.chars().take(400).collect();
+            Ok(json!({"id":entry.id,"family":entry.family,"topics":topics,"summary":summary}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"findings":findings,"more":more}))
 }
 
 fn describe(db: &Connection, entry: &Entry) -> Result<Value> {
@@ -1304,6 +1353,25 @@ fn recover(profile: &Path, view: Brief, replay: comparison::Replay<'_>) -> Resul
         &profile.references,
         Some(&path),
         replay,
+    )
+}
+
+/// Open the exact finding returned by search, even when several findings share a topic.
+pub fn prove_finding(profile: &Path, id: &str) -> Result<String> {
+    ensure!(
+        !id.trim().is_empty() && id.len() <= 4096,
+        "invalid finding ID"
+    );
+    recover(
+        profile,
+        Brief {
+            id: Some(id.to_owned()),
+            text: true,
+            proof: true,
+            max_bytes: DEFAULT_EVIDENCE_BYTES,
+            ..Default::default()
+        },
+        comparison::Replay::All,
     )
 }
 

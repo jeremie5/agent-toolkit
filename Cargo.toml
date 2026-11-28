@@ -33,13 +33,12 @@ readme = "README.md"
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
+tempfile.workspace = true
 agent-dispatcher = { path = "crates/agent-dispatcher" }
 goal-ledger = { path = "crates/goal-ledger" }
 tmp-ttl = { path = "crates/tmp-ttl" }
 research-relay = { path = "crates/research-relay" }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [profile.dev]
 debug = 0

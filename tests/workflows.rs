@@ -470,6 +470,166 @@ fn evidence_and_lineage_share_the_research_database() {
 }
 
 #[test]
+fn project_mode_discovers_existing_evidence_and_isolates_new_revisions() {
+    let fixture = tempfile::tempdir().unwrap();
+    let state = fixture.path().join("state");
+    let existing = fixture.path().join("existing");
+    let new = fixture.path().join("new");
+    std::fs::create_dir(&existing).unwrap();
+    std::fs::create_dir(&new).unwrap();
+    let input = existing.join("deploy.toml");
+    std::fs::write(&input, "workers = 8\np95_budget_ms = 120\n").unwrap();
+    let outside = fixture.path().join("outside.txt");
+    std::fs::write(&outside, "outside project\n").unwrap();
+
+    let project = |root: &Path| {
+        let mut cmd = toolkit(&state);
+        cmd.arg("--project")
+            .arg(root)
+            .env("RESEARCH_RELAY_ROOT", fixture.path())
+            .env("RESEARCH_RELAY_PROFILE", fixture.path().join("wrong.json"))
+            .env("RESEARCH_RELAY_DB", fixture.path().join("wrong.sqlite3"))
+            .env(
+                "RESEARCH_RELAY_EXPERIMENT_DB",
+                fixture.path().join("wrong.sqlite3"),
+            );
+        cmd
+    };
+    let publish = |id: &str, source: &str| {
+        project(&existing)
+            .args([
+                "research",
+                "publish",
+                id,
+                "--family",
+                "deployment",
+                "--topic",
+                "runtime",
+                "--result",
+                "Worker pool decision",
+                "--ref",
+                source,
+            ])
+            .output()
+            .unwrap()
+    };
+    let result = publish("deploy-workers", "deploy.toml#L1-L2");
+    assert!(result.status.success(), "{:?}", result);
+    assert!(publish("second-setting", "deploy.toml#L2").status.success());
+    assert!(
+        !publish("outside-setting", "../outside.txt#L1")
+            .status
+            .success()
+    );
+    assert!(
+        !project(&existing)
+            .args(["research", "find", "--root", "."])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    let tool = |id: u64, name: &str, args: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let session = |root: &Path, requests: &[Value]| -> Vec<Value> {
+        let mut child = project(root)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for request in requests {
+            writeln!(input, "{request}").unwrap();
+        }
+        drop(input);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    let search = tool(2, "relay_search", json!({"query":"worker pool"}));
+    let proof = tool(3, "relay_prove_finding", json!({"id":"deploy-workers"}));
+    let replies = session(
+        &existing,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+            search.clone(),
+            proof.clone(),
+            tool(4, "toolkit_dispatch", json!({"command":"status"})),
+        ],
+    );
+    let tools = replies[0]["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "relay_search"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "toolkit_dispatch"));
+    assert_eq!(
+        replies[1]["result"]["structuredContent"]["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let cited = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(cited.contains("workers = 8") && cited.contains("deploy.toml"));
+    assert_eq!(replies[3]["result"]["isError"], true);
+    assert_eq!(
+        std::fs::read_to_string(&input).unwrap(),
+        "workers = 8\np95_budget_ms = 120\n"
+    );
+
+    let platform: Value = serde_json::from_str(&success(project(&new).arg("platform"))).unwrap();
+    let new_db = Path::new(platform["research_db"].as_str().unwrap());
+    let fresh = session(&new, &[search.clone()]);
+    assert_eq!(
+        fresh[0]["result"]["structuredContent"]["findings"],
+        json!([])
+    );
+    assert!(!new_db.exists());
+    let fresh = session(
+        &new,
+        &[
+            tool(
+                5,
+                "experiment_commit",
+                json!({"set":{"workers":8,"budget_ms":120}}),
+            ),
+            search,
+        ],
+    );
+    let revision = fresh[0]["result"]["structuredContent"]["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fresh[1]["result"]["structuredContent"]["findings"],
+        json!([])
+    );
+    let result = success(project(&new).args(["research", "lineage", "checkout", revision]));
+    assert!(result.contains("\"workers\":8"));
+    assert!(
+        !project(&existing)
+            .args(["research", "lineage", "checkout", revision])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!fixture.path().join("wrong.sqlite3").exists());
+
+    std::fs::write(input, "workers = 4\np95_budget_ms = 120\n").unwrap();
+    let stale = session(&existing, &[proof]);
+    assert_eq!(stale[0]["result"]["isError"], true);
+    assert!(
+        stale[0]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("evidence changed")
+    );
+}
+
+#[test]
 fn unified_mcp_exposes_ledger_and_runs_a_lease_operation() {
     let fixture = tempfile::tempdir().unwrap();
     let profile = fixture.path().join("profile.json");

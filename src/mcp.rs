@@ -64,10 +64,19 @@ const TOOLS: &[(&str, &str, &[&str])] = &[
     ),
 ];
 
-fn tool_list() -> Vec<Value> {
-    let mut tools = goal_ledger::mcp::tool_definitions();
+pub(crate) struct ProjectReader<'a> {
+    pub root: &'a Path,
+    pub profile: &'a Path,
+}
+
+fn tool_list(project_only: bool, has_profile: bool) -> Vec<Value> {
+    let mut tools = if project_only {
+        Vec::new()
+    } else {
+        goal_ledger::mcp::tool_definitions()
+    };
     tools.extend(research_relay::mcp::tool_definitions());
-    if configured_path("RESEARCH_RELAY_PROFILE").is_some() {
+    if has_profile {
         tools.push(json!({
             "name":"relay_evidence","description":"Find a topic and verify its pinned evidence.",
             "inputSchema":{
@@ -122,6 +131,17 @@ fn tool_list() -> Vec<Value> {
             "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
         }));
     }
+    if project_only {
+        tools.extend([
+            json!({"name":"relay_search","description":"Search indexed finding IDs, summaries, families and topic labels by literal text. Open a returned ID with relay_prove_finding before using its evidence.",
+                "inputSchema":{"type":"object","required":["query"],"additionalProperties":false,"properties":{"query":{"type":"string","minLength":1,"maxLength":256},"count":{"type":"integer","minimum":1,"maximum":20}}},
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
+            json!({"name":"relay_prove_finding","description":"Open a finding by its exact ID and verify its original cited excerpts.",
+                "inputSchema":{"type":"object","required":["id"],"additionalProperties":false,"properties":{"id":{"type":"string","minLength":1,"maxLength":4096}}},
+                "annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}),
+        ]);
+        return tools;
+    }
     if [
         "RESEARCH_RELAY_DISCOVERY_SCRIPT",
         "RESEARCH_RELAY_DISCOVERY_PROFILE",
@@ -151,6 +171,52 @@ fn tool_list() -> Vec<Value> {
         })
     }));
     tools
+}
+
+fn project_evidence_tool(
+    state: &Path,
+    project: &ProjectReader<'_>,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    let args = args.as_object().context("arguments must be an object")?;
+    if name == "relay_search" {
+        ensure!(
+            args.keys().all(|key| key == "query" || key == "count"),
+            "unexpected argument"
+        );
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .context("query must be a string")?;
+        let count = args
+            .get("count")
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .context("count must be an integer")
+            })
+            .transpose()?
+            .unwrap_or(8);
+        let findings = research_relay::search_findings(
+            &state.join("research/evidence.sqlite3"),
+            query,
+            count,
+        )?;
+        let mut result = tool_text(findings.to_string(), false);
+        result["structuredContent"] = findings;
+        return Ok(result);
+    }
+    ensure!(args.keys().all(|key| key == "id"), "unexpected argument");
+    let id = args
+        .get("id")
+        .and_then(Value::as_str)
+        .context("id must be a string")?;
+    Ok(tool_text(
+        research_relay::prove_finding(project.profile, id)?,
+        false,
+    ))
 }
 
 fn configured_path(name: &str) -> Option<PathBuf> {
@@ -331,9 +397,12 @@ fn citation_args(args: &Map<String, Value>) -> Result<Vec<String>> {
         .map(|citations| citations.unwrap_or_default())
 }
 
-fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
-    let profile =
-        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+fn evidence_tool(
+    session: &mut research_relay::EvidenceSession,
+    profile: Option<&Path>,
+    args: &Value,
+) -> Result<Value> {
+    let profile = profile.context("set RESEARCH_RELAY_PROFILE")?;
     let args = args.as_object().context("arguments must be an object")?;
     ensure!(
         args.keys().all(|key| matches!(
@@ -405,7 +474,7 @@ fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) ->
         .get("reuse")
         .map(|value| value.as_bool().context("reuse must be a boolean"))
         .transpose()?;
-    let reuse_original = reuse.unwrap_or_else(|| session.reuses_original(&profile, topic));
+    let reuse_original = reuse.unwrap_or_else(|| session.reuses_original(profile, topic));
     let context = args
         .get("context")
         .map(|value| value.as_bool().context("context must be a boolean"))
@@ -413,8 +482,8 @@ fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) ->
         .unwrap_or_else(|| {
             citations.iter().any(|citation| citation.contains(':'))
                 && match mode {
-                    "original" => session.original_context_default(&profile, topic, reuse_original),
-                    "verify" => session.reuses_original(&profile, topic),
+                    "original" => session.original_context_default(profile, topic, reuse_original),
+                    "verify" => session.reuses_original(profile, topic),
                     _ => false,
                 }
         });
@@ -443,19 +512,19 @@ fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) ->
         );
     }
     let answer = if proof {
-        session.proof_with_layout(&profile, topic, reuse.unwrap_or(false), compact, literal)?
+        session.proof_with_layout(profile, topic, reuse.unwrap_or(false), compact, literal)?
     } else if mode == "verify" && !citations.is_empty() {
         ensure!(
             pins.is_empty() && !source_lines,
             "citation checks accept explicit ranges and context"
         );
-        session.verify_source_with_proof_check(&profile, topic, citations, context, cover_proof)?
+        session.verify_source_with_proof_check(profile, topic, citations, context, cover_proof)?
     } else if mode == "original" && explicit_ranges {
         ensure!(
             pins.is_empty() && !source_lines,
             "source ranges accept explicit citations and context"
         );
-        session.read_source_page(&profile, topic, citations, context, reuse_original)?
+        session.read_source_page(profile, topic, citations, context, reuse_original)?
     } else if mode == "original" && reuse_original {
         ensure!(
             pins.is_empty() && !source_lines,
@@ -466,17 +535,9 @@ fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) ->
         } else {
             citations
         };
-        session.read_source(&profile, topic, citations, context, None)?
+        session.read_source(profile, topic, citations, context, None)?
     } else {
-        research_relay::recover_topic(
-            &profile,
-            topic,
-            mode,
-            pins,
-            citations,
-            context,
-            source_lines,
-        )?
+        research_relay::recover_topic(profile, topic, mode, pins, citations, context, source_lines)?
     };
     if structured {
         let mut result = tool_text("Verified comparison in structuredContent.".into(), false);
@@ -487,9 +548,12 @@ fn evidence_tool(session: &mut research_relay::EvidenceSession, args: &Value) ->
     }
 }
 
-fn source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
-    let profile =
-        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+fn source_tool(
+    session: &mut research_relay::EvidenceSession,
+    profile: Option<&Path>,
+    args: &Value,
+) -> Result<Value> {
+    let profile = profile.context("set RESEARCH_RELAY_PROFILE")?;
     let args = args.as_object().context("arguments must be an object")?;
     ensure!(
         args.keys().all(|key| matches!(
@@ -501,7 +565,7 @@ fn source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> R
     if let Some(cursor) = args.get("cursor") {
         ensure!(args.len() == 1, "pass a source cursor by itself");
         let cursor = cursor.as_str().context("cursor must be a string")?;
-        return Ok(tool_text(session.continue_source(&profile, cursor)?, false));
+        return Ok(tool_text(session.continue_source(profile, cursor)?, false));
     }
     let topic = args
         .get("topic")
@@ -534,18 +598,21 @@ fn source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> R
         "citation checks do not use page offsets"
     );
     let answer = if verify_only {
-        session.verify_source(&profile, topic, citations, context)?
+        session.verify_source(profile, topic, citations, context)?
     } else if explicit_ranges && page_offset.is_none() {
-        session.read_source_page(&profile, topic, citations, context, true)?
+        session.read_source_page(profile, topic, citations, context, true)?
     } else {
-        session.read_source(&profile, topic, citations, context, page_offset)?
+        session.read_source(profile, topic, citations, context, page_offset)?
     };
     Ok(tool_text(answer, false))
 }
 
-fn find_source_tool(session: &mut research_relay::EvidenceSession, args: &Value) -> Result<Value> {
-    let profile =
-        configured_path("RESEARCH_RELAY_PROFILE").context("set RESEARCH_RELAY_PROFILE")?;
+fn find_source_tool(
+    session: &mut research_relay::EvidenceSession,
+    profile: Option<&Path>,
+    args: &Value,
+) -> Result<Value> {
+    let profile = profile.context("set RESEARCH_RELAY_PROFILE")?;
     let args = args.as_object().context("arguments must be an object")?;
     ensure!(
         args.keys().all(|key| matches!(
@@ -592,9 +659,9 @@ fn find_source_tool(session: &mut research_relay::EvidenceSession, args: &Value)
         .get("reuse")
         .map(|value| value.as_bool().context("reuse must be a boolean"))
         .transpose()?
-        .unwrap_or_else(|| session.reuses_original(&profile, topic));
+        .unwrap_or_else(|| session.reuses_original(profile, topic));
     let answer = session.find_source(
-        &profile,
+        profile,
         topic,
         research_relay::SourceQuery {
             terms,
@@ -608,7 +675,20 @@ fn find_source_tool(session: &mut research_relay::EvidenceSession, args: &Value)
     Ok(tool_text(answer, false))
 }
 
-fn experiment_tool(state: &Path, name: &str, args: &Value) -> Result<Value> {
+fn experiment_tool(
+    state: &Path,
+    project: Option<&ProjectReader<'_>>,
+    name: &str,
+    args: &Value,
+) -> Result<Value> {
+    if let Some(project) = project {
+        return research_relay::mcp::call_tool(
+            &state.join("research/evidence.sqlite3"),
+            project.root,
+            name,
+            args,
+        );
+    }
     let path = configured_path("RESEARCH_RELAY_EXPERIMENT_DB")
         .or_else(|| configured_path("RESEARCH_RELAY_DB"))
         .unwrap_or_else(|| state.join("research/evidence.sqlite3"));
@@ -737,6 +817,7 @@ fn run_tool(state: &Path, name: &str, args: &Value) -> Result<(Value, bool)> {
 
 fn response(
     state: &Path,
+    project: Option<&ProjectReader<'_>>,
     message: Value,
     evidence_session: &mut research_relay::EvidenceSession,
 ) -> Option<Value> {
@@ -745,6 +826,14 @@ fn response(
         return Some(invalid(Value::Null, -32600, "Invalid Request"));
     };
     let id = message.get("id")?.clone();
+    let configured_profile = if project.is_none() {
+        configured_path("RESEARCH_RELAY_PROFILE")
+    } else {
+        None
+    };
+    let profile = project
+        .map(|project| project.profile)
+        .or(configured_profile.as_deref());
     let result = match method {
         "initialize" => {
             let version = message["params"]["protocolVersion"]
@@ -755,41 +844,23 @@ fn response(
                 "serverInfo":{"name":"agent-toolkit","version":env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools":tool_list()}),
+        "tools/list" => json!({"tools":tool_list(project.is_some(), profile.is_some())}),
         "tools/call" => {
             let name = message["params"]["name"].as_str().unwrap_or_default();
             let args = &message["params"]["arguments"];
             let empty = json!({});
             let args = if args.is_null() { &empty } else { args };
-            if goal_ledger::mcp::tool_definitions()
-                .iter()
-                .any(|tool| tool["name"] == name)
-            {
-                let path = configured_path("GOAL_LEDGER_DB")
-                    .unwrap_or_else(|| state.join("ledger/tasks.sqlite3"));
-                match goal_ledger::Ledger::open(&path) {
-                    Ok(mut ledger) => goal_ledger::mcp::call_tool(&mut ledger, name, args.clone()),
-                    Err(error) => tool_text(error.to_string(), true),
-                }
-            } else if name == "relay_evidence" {
-                evidence_tool(evidence_session, args)
+            if name == "relay_evidence" {
+                evidence_tool(evidence_session, profile, args)
                     .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
             } else if name == "relay_read_source" {
-                source_tool(evidence_session, args)
+                source_tool(evidence_session, profile, args)
                     .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
             } else if name == "relay_find_source" {
-                find_source_tool(evidence_session, args)
+                find_source_tool(evidence_session, profile, args)
                     .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
-            } else if name == "research_relay_discovery" {
-                discovery_tool(args).unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
-            } else if DISPATCHER_TOOLS.contains(&name) {
-                dispatcher_adapter_request(&json!({
-                    "method":"tools/call",
-                    "params":{"name":name,"arguments":args}
-                }))
-                .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
             } else if name.starts_with("experiment_") {
-                let (value, failed) = match experiment_tool(state, name, args) {
+                let (value, failed) = match experiment_tool(state, project, name, args) {
                     Ok(value) => (value, false),
                     Err(error) => {
                         let message: String = format!("{error:#}")
@@ -804,6 +875,31 @@ fn response(
                 let mut reply = tool_text(value.to_string(), failed);
                 reply["structuredContent"] = value;
                 reply
+            } else if let Some(project) = project {
+                if matches!(name, "relay_search" | "relay_prove_finding") {
+                    project_evidence_tool(state, project, name, args)
+                        .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+                } else {
+                    tool_text("Tool is unavailable in project research mode.".into(), true)
+                }
+            } else if goal_ledger::mcp::tool_definitions()
+                .iter()
+                .any(|tool| tool["name"] == name)
+            {
+                let path = configured_path("GOAL_LEDGER_DB")
+                    .unwrap_or_else(|| state.join("ledger/tasks.sqlite3"));
+                match goal_ledger::Ledger::open(&path) {
+                    Ok(mut ledger) => goal_ledger::mcp::call_tool(&mut ledger, name, args.clone()),
+                    Err(error) => tool_text(error.to_string(), true),
+                }
+            } else if name == "research_relay_discovery" {
+                discovery_tool(args).unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
+            } else if DISPATCHER_TOOLS.contains(&name) {
+                dispatcher_adapter_request(&json!({
+                    "method":"tools/call",
+                    "params":{"name":name,"arguments":args}
+                }))
+                .unwrap_or_else(|error| tool_text(format!("{error:#}"), true))
             } else {
                 let (value, error) = run_tool(state, name, args)
                     .unwrap_or_else(|e| (json!({"error":e.to_string()}), true));
@@ -815,7 +911,7 @@ fn response(
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 
-pub(crate) fn run(state: &Path) -> Result<()> {
+pub(crate) fn run(state: &Path, project: Option<ProjectReader<'_>>) -> Result<()> {
     let mut stdin = io::BufReader::new(io::stdin().lock());
     let mut evidence_session = research_relay::EvidenceSession::default();
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
@@ -852,7 +948,8 @@ pub(crate) fn run(state: &Path) -> Result<()> {
                 continue;
             }
         };
-        let dispatcher_call = message.get("method").and_then(Value::as_str) == Some("tools/call")
+        let dispatcher_call = project.is_none()
+            && message.get("method").and_then(Value::as_str) == Some("tools/call")
             && message.get("id").is_some()
             && message["params"]["name"]
                 .as_str()
@@ -861,7 +958,7 @@ pub(crate) fn run(state: &Path) -> Result<()> {
             let state = state.to_path_buf();
             workers.push(thread::spawn(move || {
                 let mut evidence_session = research_relay::EvidenceSession::default();
-                if let Some(reply) = response(&state, message, &mut evidence_session) {
+                if let Some(reply) = response(&state, None, message, &mut evidence_session) {
                     let mut stdout = io::stdout().lock();
                     let _ = writeln!(stdout, "{reply}");
                     let _ = stdout.flush();
@@ -881,7 +978,9 @@ pub(crate) fn run(state: &Path) -> Result<()> {
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
-        } else if let Some(reply) = response(state, message, &mut evidence_session) {
+        } else if let Some(reply) =
+            response(state, project.as_ref(), message, &mut evidence_session)
+        {
             let mut stdout = io::stdout().lock();
             writeln!(stdout, "{reply}")?;
             stdout.flush()?;
