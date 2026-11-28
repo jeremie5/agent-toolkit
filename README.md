@@ -17,17 +17,30 @@ Agent Toolkit is a local Rust CLI and MCP server for work that spans many experi
 
 The [decision replay](docs/decision-replay.md) follows a four-worker batch test from a one-field revision to a source-verified MCP answer. Change the input and the rebase marks the variation for rerun. Edit the original report and the proof detects the change.
 
+## Resume the latest request after compaction
+
+Codex can surface an older request again after it compacts the conversation. Goal Ledger gives it the latest recorded request and status before it resumes.
+
+| User request | Recorded status |
+| --- | --- |
+| “Run the full test suite.” | Superseded |
+| “Run only the recovery test.” | Completed, with the test result saved |
+
+The `SessionStart` hook for compaction puts the latest request ID and status first. Codex can see that the recovery test is done and leave the full suite closed. The agent records status as it works. An `observed` request has an ID and an unknown outcome. [Set up Goal Ledger and see the recovery flow](crates/goal-ledger/README.md)
+
 ## Benchmarks
+
+**Recover evidence across sessions.** Fresh agents answered the same open-ended questions from the same original project sources, without an attached brief. All scored Toolkit phases earned 8/8 in blind review. The cold chart covers the reader alone. The full chart includes the writer and reader.
+
+![Cold recovery with and without Toolkit. Speaker grille used 35.3% fewer total tokens, 32.4% more uncached input plus output, and 18.5% less time. Artifact Scout used 19.2% fewer total tokens, 37.1% fewer uncached input plus output tokens, and 1.4% less time.](docs/benchmarks/standalone-discovery-cold.png)
+
+![Full workflow with and without Toolkit. Speaker grille used 23.9% fewer total tokens, 10.8% more uncached input plus output, and 10.4% less time. Artifact Scout used 8.9% fewer total tokens, 15.4% fewer uncached input plus output tokens, and 8.7% more time.](docs/benchmarks/standalone-discovery-full.png)
+
+Toolkit reduced total model tokens in every matched trial. Both tasks saw larger percentage savings during cold recovery than across the full workflow. End to end, the speaker task finished faster with higher uncached usage. Artifact Scout used fewer uncached tokens and took longer. [Method, exact counts, and earlier pilots](docs/benchmarks/README.md)
 
 **Record one experiment variation.** The baseline wrote a complete setup per revision. The linked workflow recorded the original once, then stored the variation against its parent. Both used the same run evidence. The variation and its result took **1,879 → 365 tool-input tokens**, an **80.6% reduction**. Stored setup bytes across the two revisions fell **48.6%**.
 
 ![Complete records used 1,879 tool-input tokens and 8,938 stored setup bytes. Linked revisions used 365 tokens and 4,597 stored setup bytes.](docs/benchmarks/experiment-records.png)
-
-**Recover evidence in a fresh session.** On each of two indexed topics, two fresh agents per workflow received the same open-ended question and could consult the same original sources. Each started without an attached brief. All eight answers passed the review for evidence and citations. Mean tool and shell output fell **66.8%** for the standby power decision and **67.2%** for Dispatcher cleanup.
-
-![Returned evidence tokens per agent. Standby power: 3,639 and 4,452 with the previous lookup, 966 and 1,719 with Toolkit. Dispatcher cleanup: 3,378 and 2,694 with the previous lookup, 995 for both Toolkit agents.](docs/benchmarks/evidence-recovery.png)
-
-The recording pilot counts tool input and setup bytes. The recovery comparison counts returned evidence tokens. These small, scoped evaluations measure workflow costs at the tool boundary. [Method and underlying counts](docs/benchmarks/README.md)
 
 ## Run locally
 

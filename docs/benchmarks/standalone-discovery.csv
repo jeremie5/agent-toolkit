@@ -1,0 +1,25 @@
+task,phase,workflow,replicate,total_model_tokens,uncached_input_plus_output_tokens,elapsed_seconds
+Speaker grille,Writing,Without Toolkit,1,391733,46389,74.42
+Speaker grille,Writing,Without Toolkit,2,312955,50043,60.32
+Speaker grille,Writing,With Toolkit,1,278641,48113,66.83
+Speaker grille,Writing,With Toolkit,2,295754,50122,60.62
+Speaker grille,Cold recovery,Without Toolkit,1,169257,26409,42.97
+Speaker grille,Cold recovery,Without Toolkit,2,163856,13328,38.97
+Speaker grille,Cold recovery,With Toolkit,1,107973,32069,34.77
+Speaker grille,Cold recovery,With Toolkit,2,107563,20523,32.0
+Speaker grille,Full workflow,Without Toolkit,1,560990,72798,117.39
+Speaker grille,Full workflow,Without Toolkit,2,476811,63371,99.29
+Speaker grille,Full workflow,With Toolkit,1,386614,80182,101.60
+Speaker grille,Full workflow,With Toolkit,2,403317,70645,92.62
+Artifact Scout,Writing,Without Toolkit,1,144759,36727,35.33
+Artifact Scout,Writing,Without Toolkit,2,178532,37348,39.04
+Artifact Scout,Writing,With Toolkit,1,150219,26955,39.78
+Artifact Scout,Writing,With Toolkit,2,173334,51094,46.92
+Artifact Scout,Cold recovery,Without Toolkit,1,132783,32687,29.27
+Artifact Scout,Cold recovery,Without Toolkit,2,145821,38301,29.18
+Artifact Scout,Cold recovery,With Toolkit,1,112732,12124,32.42
+Artifact Scout,Cold recovery,With Toolkit,2,112241,32497,25.22
+Artifact Scout,Full workflow,Without Toolkit,1,277542,69414,64.60
+Artifact Scout,Full workflow,Without Toolkit,2,324353,75649,68.22
+Artifact Scout,Full workflow,With Toolkit,1,262951,39079,72.20
+Artifact Scout,Full workflow,With Toolkit,2,285575,83591,72.14
