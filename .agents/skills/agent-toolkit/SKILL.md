@@ -33,6 +33,8 @@ For a source-only draft, use `variants: []` and attach the decision to `base` wh
 
 For a saved patch at the Git worktree root, `save-draft --patch PATCH --summary CHANGE --coverage RESULT --check COMMAND` checks applicability and records the handoff. Add `--check-file PATH` to pin a saved script and repeat `--ref PATH#LSTART-LEND` for original source. `research resume --apply` checks and applies the verified draft. Run the saved check separately.
 
+When a decision depends on an uncertain behavior, predict what one focused check should observe on the base and candidate. Run the check on the unchanged source before editing. Confirm that it sees the predicted baseline behavior and that the control passes. Use `research probe` to run the same script on both pinned revisions. Finish edits before running `--capture-patch` to pin the current candidate. Set `--budget-seconds` to leave time to act on an inconclusive result. For `--reject-patch`, check an input where the candidate and a plausible alternative predict different results. Resolve project paths from the check's working directory. Emit `{"observed":"label","control":true}` with the actual label and control result. Add a short string `witness` if useful. Use the diagnostic to fix an unusable check. Pin the optional receipt as `path#file` when recording the result. Route substantial checks through Dispatcher.
+
 Use the `agent-dispatcher` skill for queued execution and the `tmp-ttl` skill for disposable run directories. Save durable evidence before a lease expires.
 
 ## Answer a new question

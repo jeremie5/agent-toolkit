@@ -71,6 +71,34 @@ For an existing unapplied patch, `save-draft --patch draft.patch --summary 'Chan
 
 An implementation handoff can set `decision.draft_patch` in `experiment_save` to a project-relative `.patch` file containing an unapplied Git diff. The decision pins the whole file by digest. When the patch and its cited source still match, resume returns the verified path and the saved check. In `decision.next_check`, give the runnable command and what must pass. If the command uses a temporary validation script, cite it as `path/to/check.py#file` in `decision.evidence`. The `#file` selector pins the full UTF-8 file, up to 64 KiB. Use `decision.limits` to record the checks already run and what they covered. Run `git apply --check` before applying the candidate, then run the saved check. Resume continues to show verified source ranges when the patch is unavailable or a cited file changed.
 
+## Test a hypothesis against two revisions
+
+Choose a check whose observations would lead to different decisions. State the expected observation for each revision before running it. The runner starts in each exported source tree. Resolve project paths from the working directory. Print one JSON object and exit successfully when the script produced a valid observation. Use a JSON boolean for `control` and an optional string for `witness`.
+
+```json
+{"observed":"incorrect_result","control":true,"witness":"Empty input produced one row"}
+```
+
+Before editing, run the script from the unchanged source root and confirm that it reports the predicted base observation with a passing control. For a change that affects an existing code path, the script can also run a focused public regression test for behavior that must still work. Reuse the same script for the final comparison.
+
+Run from the Git worktree root after finishing the candidate edits. The example compares an exported `HEAD` with a pinned patch of the current worktree, including new unignored files.
+
+```sh
+agent-toolkit --project . research probe --base HEAD --capture-patch .probe.patch \
+  --check .probe.py --runner /usr/bin/python3 \
+  --expect-base incorrect_result --expect-candidate corrected \
+  --budget-seconds 45 \
+  --receipt .probe-receipt.json
+```
+
+The capture uses a disposable Git index. It saves the diff and excludes the check, receipt, and patch files supplied to the command. If the worktree changes during the check, the receipt marks the comparison inconclusive and still pins the tested patch. Use `--patch FILE` to probe a saved diff or `--candidate REVISION` to compare two commits.
+
+The runner receives the pinned script as its sole argument. The command runs both legs in disposable Git exports without changing the worktree. Exports follow `git archive` rules for excluded files and submodules. An observation that matches the candidate prediction supports the change when the base prediction and both controls hold. Identical observations or an unusable run are inconclusive. A valid base paired with a failed candidate control or a different outcome contradicts the prediction. A failed runner or invalid observation includes a short diagnostic when available.
+
+Add `--reject-patch incomplete.patch` to run the same check against a competing change on the same base. Choose a plausible implementation that handles an ordinary case, then check a nearby input where it and the candidate predict different results. The check supports the candidate when it reports a different observation for the competing patch and that patch's control holds. If the check accepts both patches, the result is inconclusive. The receipt pins the competing patch and its observation alongside the candidate.
+
+Keep the patch and script alongside the optional receipt for replay. The receipt records the resolved Git commits or base plus patch digest, the check digest, runner, predictions, observed results, and any shared time budget. Cite it as `.probe-receipt.json#file` in an experiment result. `--timeout-seconds` caps each check execution. `--budget-seconds` sets one allowance across all checks, including a competing patch. Time spent preparing snapshots counts toward it. Snapshot I/O and cleanup finish before the command returns. A leg that runs out of time reports `timeout` and any remaining legs skip execution. Linux and macOS stop the runner's process group on exit or timeout. Windows starts a native executable such as `python.exe` in a Job Object before its first instruction and retires the job on exit or timeout. Snapshot paths isolate the input trees. The executable still runs with the caller's permissions, so use your normal sandbox for untrusted code and Dispatcher for resource-intensive checks. [Run a probe replay](probe-replay.md)
+
 This Codex registration exposes the bounded read path. Add `experiment_save` to the allowlist for an agent authorized to write a decision.
 
 ```toml

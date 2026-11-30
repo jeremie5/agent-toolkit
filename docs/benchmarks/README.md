@@ -1,5 +1,9 @@
 # Benchmark scope and measurements
 
+## R34 matched hypothesis pilot
+
+R34 compares one checked and one unchecked agent run on each of two pinned public tasks. This was a two-task exploratory comparison after iterative workflow tuning. See the [grades, attempt counts, model limits, usage, and public source pins](r34.md) and the [machine-readable summary](r34.json).
+
 ## Verified implementation handoffs
 
 Three matched SWE-bench Pro V2 tasks used the same issue, pinned source and official verifier, model, shell tool inventory, and sandbox. Each writer prepared an unapplied Git patch and a runnable check. Each fresh reader started with the issue and the workflow entry point. The file workflow used a note and Git. The Toolkit workflow used `research save-draft` and `research resume --apply`. Both readers ran the saved check. Dispatcher allocated 4 GiB to the benchmark lane.

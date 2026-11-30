@@ -4,8 +4,10 @@ pub use discovery::{discover, resume_decision};
 mod draft;
 mod lineage;
 pub mod mcp;
+mod probe;
 mod source;
 mod source_search;
+mod worktree_patch;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -109,6 +111,8 @@ enum Command {
     },
     /// Save a source draft decision from JSON on standard input.
     SaveDraft(SaveDraft),
+    /// Run the same check on a pinned base and candidate.
+    Probe(probe::Probe),
     Lineage {
         #[command(subcommand)]
         command: lineage::Command,
@@ -2081,8 +2085,11 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         println!("{}", recover(&profile, view, comparison::Replay::All)?);
         return Ok(());
     }
-    let path = cli.db.context("specify --db or RESEARCH_RELAY_DB")?;
     let root = cli.root.canonicalize()?;
+    if let Command::Probe(probe) = cli.command {
+        return probe.run(&root);
+    }
+    let path = cli.db.context("specify --db or RESEARCH_RELAY_DB")?;
     if let Command::Lineage { command } = cli.command {
         return lineage::run(&path, &root, command);
     }
@@ -2212,6 +2219,7 @@ pub fn run(args: Vec<OsString>) -> Result<()> {
         Command::Recover { .. } => bail!("recovery requires a profile"),
         Command::Resume { .. } => unreachable!("resume uses the verified handoff reader"),
         Command::SaveDraft(_) => unreachable!("drafts use the verified handoff writer"),
+        Command::Probe(_) => unreachable!("probes run without a ledger connection"),
         Command::Lineage { .. } => bail!("lineage requires its own command"),
     }
 }

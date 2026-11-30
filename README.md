@@ -31,6 +31,8 @@ The `SessionStart` hook for compaction puts the latest request ID and status fir
 
 ## Benchmarks
 
+**R34 hypothesis pilot.** After iterative workflow tuning, the checked arm solved one of two tasks and the control solved none, with 3.578% more uncached tokens. One control grade timed out. [Grades, costs, method, and source pins](docs/benchmarks/r34.md)
+
 **Continue an implementation draft.** Fresh agents completed the same three SWE-bench Pro V2 tasks under a 4 GiB Dispatcher allocation. The file workflow handed off a Git patch and a runnable check. Toolkit saved, verified, and applied the patch through its CLI. All six patches passed their pinned official checks, and both workflows had zero direct source rereads.
 
 ![File draft and check versus Toolkit across three tasks. Uncached tokens fell from 151,913 to 123,494 and agent time from 209.1 to 194.8 seconds. Total model tokens rose from 911,465 to 944,614.](docs/benchmarks/swe-bench-pro-handoffs.png)

@@ -29,6 +29,12 @@ jobs:
         run: |
           export PATH="$PWD/target/debug:$PATH"
           awk '/^```bash$/{ block=1; next } /^```$/{ block=0 } block' docs/decision-replay.md | bash
+      - name: Run the documented probe replay
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export PATH="$PWD/target/debug:$PATH"
+          awk '/^```bash$/{ block=1; next } /^```$/{ block=0 } block' docs/probe-replay.md | bash
 
   python-compatibility:
     name: Python compatibility suites

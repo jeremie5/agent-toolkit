@@ -460,3 +460,260 @@ fn resume_hands_off_a_checked_draft_path_and_rejects_changed_bytes() {
     let applied_source = std::fs::read_to_string(root.join("values.py")).unwrap();
     assert_eq!(applied_source.replace("\r\n", "\n"), "value = 2\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn hypothesis_probe_checks_the_same_script_on_base_and_exact_patch_without_editing_the_project() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("value"), "old\n").unwrap();
+    git(&["add", "value"]);
+    git(&[
+        "-c",
+        "user.name=Probe Test",
+        "-c",
+        "user.email=probe@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Base",
+    ]);
+    let base = git(&["rev-parse", "HEAD"]);
+    std::fs::write(root.join("value"), "new\n").unwrap();
+    std::fs::write(root.join("probe.patch"), git(&["diff", "--binary", "HEAD"])).unwrap();
+    std::fs::write(root.join("value"), "incomplete\n").unwrap();
+    std::fs::write(
+        root.join("rejected.patch"),
+        git(&["diff", "--binary", "HEAD"]),
+    )
+    .unwrap();
+    std::fs::write(root.join("value"), "working tree only\n").unwrap();
+    std::fs::write(
+        root.join("check.sh"),
+        "read -r value < value\nprintf '{\"observed\":\"%s\",\"control\":true}\\n' \"$value\"\n",
+    )
+    .unwrap();
+    let probe = |receipt, reject_patch, limits: &[&str]| {
+        let mut args = vec![
+            "probe",
+            "--base",
+            "HEAD",
+            "--patch",
+            "probe.patch",
+            "--check",
+            "check.sh",
+            "--expect-base",
+            "old",
+            "--expect-candidate",
+            "new",
+            "--runner",
+            "/bin/sh",
+            "--receipt",
+            receipt,
+        ];
+        if let Some(path) = reject_patch {
+            args.extend(["--reject-patch", path]);
+        }
+        args.extend(limits);
+        serde_json::from_str::<Value>(&research(root, &state, &args)).unwrap()
+    };
+    let output = probe("proof.json", None, &[]);
+    assert_eq!(output["verdict"], "supported");
+    assert_eq!(output["base"]["observed"], "old");
+    assert_eq!(output["candidate"]["observed"], "new");
+    assert_eq!(
+        std::fs::read_to_string(root.join("value")).unwrap(),
+        "working tree only\n"
+    );
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("proof.json")).unwrap()).unwrap();
+    assert_eq!(receipt["base_commit"], base.trim());
+    assert_eq!(
+        receipt["candidate_patch_sha256"].as_str().unwrap().len(),
+        64
+    );
+    assert_eq!(receipt["check_sha256"].as_str().unwrap().len(), 64);
+    let challenged = probe("challenged.json", Some("rejected.patch"), &[]);
+    assert_eq!(challenged["verdict"], "supported");
+    assert_eq!(challenged["rejection"]["observed"], "incomplete");
+    let challenge_receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("challenged.json")).unwrap()).unwrap();
+    assert_eq!(challenge_receipt["rejection"]["patch"], "rejected.patch");
+    assert_eq!(
+        challenge_receipt["rejection"]["patch_sha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    let nondiscriminating = probe("nondiscriminating.json", Some("probe.patch"), &[]);
+    assert_eq!(nondiscriminating["verdict"], "inconclusive");
+    assert_eq!(
+        nondiscriminating["reason"],
+        "check accepted the competing patch"
+    );
+    std::fs::write(
+        root.join("check.sh"),
+        "echo 'missing local module' >&2\nexit 7\n",
+    )
+    .unwrap();
+    let failed = probe("failure.json", None, &[]);
+    assert_eq!(failed["verdict"], "inconclusive");
+    assert_eq!(failed["base"]["error"], "runner_failed");
+    let diagnostic = failed["base"]["detail"].as_str().unwrap();
+    assert!(diagnostic.contains('7'), "{diagnostic}");
+    assert!(diagnostic.contains("missing local module"), "{diagnostic}");
+    let failed_receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("failure.json")).unwrap()).unwrap();
+    assert_eq!(failed_receipt["base"], failed["base"]);
+    std::fs::write(
+        root.join("check.sh"),
+        r#"read -r value < value
+if [ "$value" = old ]; then sleep 1.2; fi
+if [ "$value" = new ]; then
+    marker="${0%/*}/../../runner-status"
+    printf started > "$marker"
+    (sleep 1.2; printf escaped > "$marker") &
+    wait
+fi
+printf '{"observed":"%s","control":true}\n' "$value"
+"#,
+    )
+    .unwrap();
+    let budgeted = probe(
+        "budgeted.json",
+        None,
+        &["--timeout-seconds", "3", "--budget-seconds", "2"],
+    );
+    assert_eq!(budgeted["base"]["observed"], "old");
+    assert_eq!(budgeted["candidate"]["error"], "timeout");
+    assert_eq!(budgeted["verdict"], "inconclusive");
+    let budgeted_receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("budgeted.json")).unwrap()).unwrap();
+    assert_eq!(budgeted_receipt["budget_seconds"], 2);
+    assert_eq!(budgeted_receipt["timeout_seconds"], 3);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        std::fs::write(
+            root.join("check.sh"),
+            r#"read -r value < value
+if [ "$value" = new ]; then
+    marker="${0%/*}/../../exited-runner-status"
+    printf started > "$marker"
+    (sleep 1.2; printf escaped > "$marker") >/dev/null 2>&1 &
+fi
+printf '{"observed":"%s","control":true}\n' "$value"
+"#,
+        )
+        .unwrap();
+        let exited = probe("exited-runner.json", None, &["--budget-seconds", "5"]);
+        assert_eq!(exited["verdict"], "supported");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(1300));
+    assert_eq!(
+        std::fs::read_to_string(root.join("runner-status")).unwrap(),
+        "started"
+    );
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert_eq!(
+        std::fs::read_to_string(root.join("exited-runner-status")).unwrap(),
+        "started"
+    );
+    assert!(!std::fs::read_dir(root).unwrap().any(|item| {
+        item.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".toolkit-probe-")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn hypothesis_probe_captures_new_source_without_staging_it_and_detects_stale_worktree() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let state = root.join("state");
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("value"), "old\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "cache/\n").unwrap();
+    git(&["add", "value", ".gitignore"]);
+    git(&[
+        "-c",
+        "user.name=Probe Test",
+        "-c",
+        "user.email=probe@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-qm",
+        "Base",
+    ]);
+    std::fs::create_dir(root.join("cache")).unwrap();
+    std::fs::write(root.join("cache/noise"), "ignore this\n").unwrap();
+    std::fs::write(root.join("value"), "new\n").unwrap();
+    std::fs::write(root.join("new-source"), "present\n").unwrap();
+    std::fs::write(
+        root.join("check.sh"),
+        r#"read -r value < value
+if [ "$value" = old ]; then
+    printf 'edited during check\n' > "${0%/*}/../../value"
+elif ! test -f new-source; then exit 2
+fi
+printf '{"observed":"%s","control":true}\n' "$value"
+"#,
+    )
+    .unwrap();
+    let answer = research(
+        root,
+        &state,
+        &[
+            "probe",
+            "--base",
+            "HEAD",
+            "--capture-patch",
+            "candidate.patch",
+            "--check",
+            "check.sh",
+            "--expect-base",
+            "old",
+            "--expect-candidate",
+            "new",
+            "--runner",
+            "/bin/sh",
+            "--receipt",
+            "proof.json",
+        ],
+    );
+    let output: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(output["candidate"]["observed"], "new");
+    assert_eq!(output["verdict"], "inconclusive");
+    assert_eq!(output["reason"], "working tree changed during comparison");
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(root.join("proof.json")).unwrap()).unwrap();
+    assert_eq!(receipt["worktree_changed"], true);
+    let patch = std::fs::read_to_string(root.join("candidate.patch")).unwrap();
+    assert!(patch.contains("b/new-source"));
+    assert!(!patch.contains("check.sh") && !patch.contains("cache/"));
+    assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
+}

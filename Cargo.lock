@@ -432,11 +432,14 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "tar",
+ "tempfile",
+ "windows-sys",
 ]
 
 [[package]]

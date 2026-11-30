@@ -40,6 +40,11 @@ goal-ledger = { path = "crates/goal-ledger" }
 tmp-ttl = { path = "crates/tmp-ttl" }
 research-relay = { path = "crates/research-relay" }
 
+[[test]]
+name = "probe_process"
+path = "tests/probe_process.rs"
+harness = false
+
 [profile.dev]
 debug = 0
 incremental = false

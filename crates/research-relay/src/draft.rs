@@ -18,7 +18,7 @@ pub(crate) fn read(root: &Path, path: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn git(root: &Path) -> Command {
+pub(crate) fn git(root: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(root)
@@ -29,8 +29,7 @@ fn git(root: &Path) -> Command {
     command
 }
 
-fn apply(root: &Path, bytes: &[u8], check: bool) -> Result<()> {
-    let mut command = git(root);
+fn apply(mut command: Command, bytes: &[u8], check: bool) -> Result<()> {
     command.args([
         "-c",
         "apply.ignoreWhitespace=false",
@@ -51,7 +50,7 @@ fn apply(root: &Path, bytes: &[u8], check: bool) -> Result<()> {
     sent.context("send verified bytes to git apply")
 }
 
-pub(crate) fn check(root: &Path, bytes: &[u8], apply_to_worktree: bool) -> Result<()> {
+pub(crate) fn check_root(root: &Path) -> Result<()> {
     let worktree = git(root)
         .args(["rev-parse", "--is-inside-work-tree", "--show-prefix"])
         .output()
@@ -61,9 +60,20 @@ pub(crate) fn check(root: &Path, bytes: &[u8], apply_to_worktree: bool) -> Resul
             && matches!(worktree.stdout.as_slice(), b"true\n\n" | b"true\r\n\r\n"),
         "select the root of the Git worktree"
     );
-    apply(root, bytes, true)?;
+    Ok(())
+}
+
+pub(crate) fn check(root: &Path, bytes: &[u8], apply_to_worktree: bool) -> Result<()> {
+    check_root(root)?;
+    apply(git(root), bytes, true)?;
     if apply_to_worktree {
-        apply(root, bytes, false)?;
+        apply(git(root), bytes, false)?;
     }
     Ok(())
+}
+
+pub(crate) fn apply_to_export(root: &Path, ceiling: &Path, bytes: &[u8]) -> Result<()> {
+    let mut command = git(root);
+    command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    apply(command, bytes, false)
 }
