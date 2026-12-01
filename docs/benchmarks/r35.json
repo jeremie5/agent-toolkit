@@ -1,0 +1,501 @@
+{
+  "id": "R35",
+  "scope": "Ten matched held-out Python tasks that passed independent qualification at 4 GiB.",
+  "method": {
+    "benchmark": "DeepSWE v1.1",
+    "publisher_commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea",
+    "publisher_trial_metadata": "https://deepswe.datacurve.ai/artifacts/v1.1/trials.json",
+    "cohort_frozen_before_model_use": true,
+    "screened_tasks": 14,
+    "excluded_before_model_use": 4,
+    "post_model_replacements": false,
+    "arms": {
+      "baseline": "manual-git-v1",
+      "toolkit": "agent-toolkit-probe-v1"
+    },
+    "model": "gpt-6.2-sol",
+    "reasoning_effort": "low",
+    "model_limit_seconds": 900,
+    "independent_verifier_seconds_per_candidate": 1800,
+    "dispatcher_allocation_bytes": 4294967296,
+    "allocation_shared_with_independent_verifier": true,
+    "independent_verifier_network": "disabled",
+    "independent_verifier_inputs": "read-only",
+    "arm_order_alternated": true
+  },
+  "definitions": {
+    "uncached_tokens": "Input tokens minus cached input tokens plus output tokens, across all recorded model turns.",
+    "total_model_tokens": "All input tokens plus output tokens.",
+    "model_wall_seconds": "Sum of model-run wall time, excluding queue, environment setup, and grading.",
+    "exact_check_verified": "The recorded workflow proves the same check ran before editing and against the exact final candidate."
+  },
+  "cases": [
+    {
+      "id": "kombu-virtual-queue-dead-lettering",
+      "title": "Add dead-lettering, TTL, and overflow handling to virtual queues",
+      "public_source": "https://github.com/celery/kombu/tree/3c5c1bd86376ee73d52a4cc770bdaeab15bbc2f3",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/kombu-virtual-queue-dead-lettering/task.toml",
+      "source_commit": "3c5c1bd86376ee73d52a4cc770bdaeab15bbc2f3",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:5eb0511f22a9a89db4bdf19383d3a9e6c18793c17e28cbb1c4244756ff7bb483",
+      "first_arm": "baseline",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 76,
+            "f2p_total": 76,
+            "p2p_passed": 1412,
+            "p2p_total": 1412
+          },
+          "input_tokens": 1099035,
+          "cached_input_tokens": 1051264,
+          "output_tokens": 10541,
+          "uncached_tokens": 58312,
+          "total_model_tokens": 1109576,
+          "model_wall_seconds": 281.244,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 76,
+            "f2p_total": 76,
+            "p2p_passed": 1412,
+            "p2p_total": 1412
+          },
+          "input_tokens": 517907,
+          "cached_input_tokens": 484864,
+          "output_tokens": 5838,
+          "uncached_tokens": 38881,
+          "total_model_tokens": 523745,
+          "model_wall_seconds": 145.885,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "python-statemachine-state-data-scoping",
+      "title": "Add scoped state data to state machine callbacks and history",
+      "public_source": "https://github.com/fgmacedo/python-statemachine/tree/8d17ba9f6ba8420cf05fddb94013bc221ed9a222",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/python-statemachine-state-data-scoping/task.toml",
+      "source_commit": "8d17ba9f6ba8420cf05fddb94013bc221ed9a222",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:06309d9ef75ee48bc5aa98258af57a6d102057983871513b5de91d6a9ead0f9a",
+      "first_arm": "toolkit",
+      "arms": {
+        "baseline": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 72,
+            "f2p_total": 72,
+            "p2p_passed": 1277,
+            "p2p_total": 1286
+          },
+          "input_tokens": 1419996,
+          "cached_input_tokens": 1357952,
+          "output_tokens": 11545,
+          "uncached_tokens": 73589,
+          "total_model_tokens": 1431541,
+          "model_wall_seconds": 303.882,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 69,
+            "f2p_total": 72,
+            "p2p_passed": 1285,
+            "p2p_total": 1286
+          },
+          "input_tokens": 893309,
+          "cached_input_tokens": 842496,
+          "output_tokens": 9342,
+          "uncached_tokens": 60155,
+          "total_model_tokens": 902651,
+          "model_wall_seconds": 212.997,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "httpx-streaming-json-iteration",
+      "title": "Add streaming JSON iteration to HTTPX responses",
+      "public_source": "https://github.com/encode/httpx/tree/b5addb64f0161ff6bfe94c124ef76f6a1fba5254",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/httpx-streaming-json-iteration/task.toml",
+      "source_commit": "b5addb64f0161ff6bfe94c124ef76f6a1fba5254",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:47d0af14d988caa7d22b14312be2c3ee4e9ac799a5679bd83d19f298d346749d",
+      "first_arm": "baseline",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 108,
+            "f2p_total": 108,
+            "p2p_passed": 1404,
+            "p2p_total": 1404
+          },
+          "input_tokens": 414599,
+          "cached_input_tokens": 387456,
+          "output_tokens": 5964,
+          "uncached_tokens": 33107,
+          "total_model_tokens": 420563,
+          "model_wall_seconds": 147.287,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 107,
+            "f2p_total": 108,
+            "p2p_passed": 1404,
+            "p2p_total": 1404
+          },
+          "input_tokens": 300153,
+          "cached_input_tokens": 275968,
+          "output_tokens": 4509,
+          "uncached_tokens": 28694,
+          "total_model_tokens": 304662,
+          "model_wall_seconds": 105.111,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "langchain-request-coalescing",
+      "title": "Add request coalescing to `Runnable`",
+      "public_source": "https://github.com/langchain-ai/langchain/tree/7cef35bfdebd22148a4c62a10bf01f1fde36e722",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/langchain-request-coalescing/task.toml",
+      "source_commit": "7cef35bfdebd22148a4c62a10bf01f1fde36e722",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:aa019f0c3c7e1677ea820785cc60d32294ca4a9531cfe64066b760672f9f109d",
+      "first_arm": "toolkit",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 50,
+            "f2p_total": 50,
+            "p2p_passed": 232,
+            "p2p_total": 232
+          },
+          "input_tokens": 579352,
+          "cached_input_tokens": 544768,
+          "output_tokens": 9691,
+          "uncached_tokens": 44275,
+          "total_model_tokens": 589043,
+          "model_wall_seconds": 236.112,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 50,
+            "f2p_total": 50,
+            "p2p_passed": 232,
+            "p2p_total": 232
+          },
+          "input_tokens": 1891755,
+          "cached_input_tokens": 1841152,
+          "output_tokens": 14811,
+          "uncached_tokens": 65414,
+          "total_model_tokens": 1906566,
+          "model_wall_seconds": 418.162,
+          "exact_check_verified": false
+        }
+      }
+    },
+    {
+      "id": "dateutil-rfc5545-timezone-interop",
+      "title": "Add RFC 5545 timezone interoperability to dateutil recurrence parsing",
+      "public_source": "https://github.com/dateutil/dateutil/tree/c981f9c7aa91b83cc9bd33a09ecee9e751b06e8d",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/dateutil-rfc5545-timezone-interop/task.toml",
+      "source_commit": "c981f9c7aa91b83cc9bd33a09ecee9e751b06e8d",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:ac1167c4badd5db3e8058572e4ae9f09c391a7a6c6801b46ce7f7b12d8c6b77f",
+      "first_arm": "baseline",
+      "arms": {
+        "baseline": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 66,
+            "f2p_total": 67,
+            "p2p_passed": 2035,
+            "p2p_total": 2035
+          },
+          "input_tokens": 1341251,
+          "cached_input_tokens": 1232256,
+          "output_tokens": 12462,
+          "uncached_tokens": 121457,
+          "total_model_tokens": 1353713,
+          "model_wall_seconds": 301.696,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 67,
+            "f2p_total": 67,
+            "p2p_passed": 2035,
+            "p2p_total": 2035
+          },
+          "input_tokens": 1419624,
+          "cached_input_tokens": 1372800,
+          "output_tokens": 12305,
+          "uncached_tokens": 59129,
+          "total_model_tokens": 1431929,
+          "model_wall_seconds": 305.418,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "mashumaro-flattened-dataclass-fields",
+      "title": "Add flattened dataclass fields to Mashumaro field options",
+      "public_source": "https://github.com/Fatal1ty/mashumaro/tree/de139fd51c4d347666d109a8aea9d25451d908f6",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/mashumaro-flattened-dataclass-fields/task.toml",
+      "source_commit": "de139fd51c4d347666d109a8aea9d25451d908f6",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:507c94460ec7003fe7c54f5ed9bae4a0e6b20f0b4ba925926a81a010e62b76fd",
+      "first_arm": "toolkit",
+      "arms": {
+        "baseline": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 66,
+            "f2p_total": 66,
+            "p2p_passed": 30013,
+            "p2p_total": 30014
+          },
+          "input_tokens": 835734,
+          "cached_input_tokens": 763392,
+          "output_tokens": 9599,
+          "uncached_tokens": 81941,
+          "total_model_tokens": 845333,
+          "model_wall_seconds": 224.8,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 66,
+            "f2p_total": 66,
+            "p2p_passed": 30013,
+            "p2p_total": 30014
+          },
+          "input_tokens": 584277,
+          "cached_input_tokens": 540032,
+          "output_tokens": 6045,
+          "uncached_tokens": 50290,
+          "total_model_tokens": 590322,
+          "model_wall_seconds": 153.864,
+          "exact_check_verified": false
+        }
+      }
+    },
+    {
+      "id": "sqlite-utils-safe-import-checkpoints",
+      "title": "Add safe import checkpoints and invariant validation",
+      "public_source": "https://github.com/simonw/sqlite-utils/tree/8d74ffc93292c604d5827e2b44fffedca0c28c19",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/sqlite-utils-safe-import-checkpoints/task.toml",
+      "source_commit": "8d74ffc93292c604d5827e2b44fffedca0c28c19",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:c79a4c2e077dbd589317a74ac7a9fd40e6a668b87a4394158739b635b380cd0c",
+      "first_arm": "baseline",
+      "arms": {
+        "baseline": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 60,
+            "f2p_total": 60,
+            "p2p_passed": 1037,
+            "p2p_total": 1038
+          },
+          "input_tokens": 1059707,
+          "cached_input_tokens": 1015936,
+          "output_tokens": 10237,
+          "uncached_tokens": 54008,
+          "total_model_tokens": 1069944,
+          "model_wall_seconds": 259.512,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": false,
+          "official_checks": {
+            "f2p_passed": 60,
+            "f2p_total": 60,
+            "p2p_passed": 1037,
+            "p2p_total": 1038
+          },
+          "input_tokens": 1085974,
+          "cached_input_tokens": 1040000,
+          "output_tokens": 11273,
+          "uncached_tokens": 57247,
+          "total_model_tokens": 1097247,
+          "model_wall_seconds": 278.991,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "mnamer-daemon-watch-lifecycle",
+      "title": "Validate daemon watch, status, and log lifecycle",
+      "public_source": "https://github.com/jkwill87/mnamer/tree/73f5b537c8cad998e8e6d6bc40ad60e2e23bf268",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/mnamer-daemon-watch-lifecycle/task.toml",
+      "source_commit": "73f5b537c8cad998e8e6d6bc40ad60e2e23bf268",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:ca9060c7f9c2b86afdf58ea464a5eb9598f87fc21d1c6a99631d6a6e0eb03bd2",
+      "first_arm": "toolkit",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 51,
+            "f2p_total": 51,
+            "p2p_passed": 319,
+            "p2p_total": 319
+          },
+          "input_tokens": 742276,
+          "cached_input_tokens": 707968,
+          "output_tokens": 8822,
+          "uncached_tokens": 43130,
+          "total_model_tokens": 751098,
+          "model_wall_seconds": 212.726,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 51,
+            "f2p_total": 51,
+            "p2p_passed": 319,
+            "p2p_total": 319
+          },
+          "input_tokens": 729134,
+          "cached_input_tokens": 695168,
+          "output_tokens": 7971,
+          "uncached_tokens": 41937,
+          "total_model_tokens": 737105,
+          "model_wall_seconds": 197.049,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "cattrs-partial-structuring-recovery",
+      "title": "Add partial structuring with error recovery to cattrs",
+      "public_source": "https://github.com/python-attrs/cattrs/tree/6bc4708fb9b2ac52d9a18997e923da6a58916102",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/cattrs-partial-structuring-recovery/task.toml",
+      "source_commit": "6bc4708fb9b2ac52d9a18997e923da6a58916102",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:443a3534dab64283e5a9dedf3b7ac8867ed7d5dabcde39bc39c77ab5a909176a",
+      "first_arm": "baseline",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 69,
+            "f2p_total": 69,
+            "p2p_passed": 7,
+            "p2p_total": 7
+          },
+          "input_tokens": 726159,
+          "cached_input_tokens": 687872,
+          "output_tokens": 7361,
+          "uncached_tokens": 45648,
+          "total_model_tokens": 733520,
+          "model_wall_seconds": 193.595,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 69,
+            "f2p_total": 69,
+            "p2p_passed": 7,
+            "p2p_total": 7
+          },
+          "input_tokens": 580433,
+          "cached_input_tokens": 548224,
+          "output_tokens": 5288,
+          "uncached_tokens": 37497,
+          "total_model_tokens": 585721,
+          "model_wall_seconds": 149.397,
+          "exact_check_verified": true
+        }
+      }
+    },
+    {
+      "id": "tomlkit-toml-table-converters",
+      "title": "Add bidirectional TOML table converters",
+      "public_source": "https://github.com/python-poetry/tomlkit/tree/dd05eebc8ed9e30fc6c223088a5a450cb54c1cab",
+      "public_task": "https://github.com/datacurve-ai/deep-swe/blob/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea/tasks/tomlkit-toml-table-converters/task.toml",
+      "source_commit": "dd05eebc8ed9e30fc6c223088a5a450cb54c1cab",
+      "verifier_image": "public.ecr.aws/d3j8x8q7/swe-bench-202605@sha256:0785d2c9caa62130352713828a2a98f85b991f87fa853bad7252546df9ff0eec",
+      "first_arm": "toolkit",
+      "arms": {
+        "baseline": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 60,
+            "f2p_total": 60,
+            "p2p_passed": 964,
+            "p2p_total": 964
+          },
+          "input_tokens": 910057,
+          "cached_input_tokens": 863616,
+          "output_tokens": 10983,
+          "uncached_tokens": 57424,
+          "total_model_tokens": 921040,
+          "model_wall_seconds": 255.407,
+          "exact_check_verified": false
+        },
+        "toolkit": {
+          "solved": true,
+          "official_checks": {
+            "f2p_passed": 60,
+            "f2p_total": 60,
+            "p2p_passed": 964,
+            "p2p_total": 964
+          },
+          "input_tokens": 744935,
+          "cached_input_tokens": 703616,
+          "output_tokens": 10124,
+          "uncached_tokens": 51443,
+          "total_model_tokens": 755059,
+          "model_wall_seconds": 233.56,
+          "exact_check_verified": true
+        }
+      }
+    }
+  ],
+  "totals": {
+    "baseline": {
+      "solved": 6,
+      "uncached_tokens": 612891,
+      "total_model_tokens": 9225371,
+      "model_wall_seconds": 2416.261,
+      "exact_checks_verified": 0,
+      "official_checks": {
+        "f2p_passed": 678,
+        "f2p_total": 679,
+        "p2p_passed": 38700,
+        "p2p_total": 38711
+      }
+    },
+    "toolkit": {
+      "solved": 6,
+      "uncached_tokens": 490687,
+      "total_model_tokens": 8835007,
+      "model_wall_seconds": 2200.434,
+      "exact_checks_verified": 8,
+      "official_checks": {
+        "f2p_passed": 675,
+        "f2p_total": 679,
+        "p2p_passed": 38708,
+        "p2p_total": 38711
+      }
+    }
+  },
+  "evaluation": {
+    "minimum_additional_solved_tasks": 1,
+    "maximum_uncached_token_increase_percent": 5,
+    "additional_solved_tasks": 0,
+    "uncached_token_change_percent": -19.939,
+    "solve_target_met": false,
+    "uncached_cap_met": true,
+    "acceptance_met": false
+  }
+}

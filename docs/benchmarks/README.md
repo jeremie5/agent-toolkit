@@ -1,5 +1,9 @@
 # Benchmark scope and measurements
 
+## R35 held-out hypothesis comparison
+
+Ten matched DeepSWE tasks compared manual Git test-first with Toolkit's `research probe`. Both workflows solved 6/10. Toolkit used 490,687 uncached tokens versus 612,891 for manual Git. The run cleared the token cap and missed the extra-solve target. See the [per-task results and method](r35.md) and [machine-readable measurements](r35.json).
+
 ## R34 matched hypothesis pilot
 
 R34 compares one checked and one unchecked agent run on each of two pinned public tasks. This was a two-task exploratory comparison after iterative workflow tuning. See the [grades, attempt counts, model limits, usage, and public source pins](r34.md) and the [machine-readable summary](r34.json).

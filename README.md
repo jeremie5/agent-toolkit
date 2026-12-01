@@ -12,6 +12,7 @@ Agent Toolkit is a local Rust CLI and MCP server for work that spans many experi
 | --- | --- |
 | Explain why an earlier decision was made | **Research Relay** finds indexed evidence and rechecks original excerpts against their recorded digests. |
 | Try one change to a previous experiment | **Experiment lineage** stores the change against an exact parent. An agent can inspect the diff, reconstruct the setup, or preview which results a rebase would need to rerun. |
+| Check whether a patch changes a specific behavior | **Research Relay** runs the same check against a pinned baseline and candidate, then records observations and source hashes. [Replay a hypothesis check](docs/probe-replay.md) |
 | Continue an implementation draft | **Research Relay** verifies the saved Git patch and cited evidence. The CLI can apply the verified patch on request and return the recorded test command. [Draft handoff](docs/research-relay.md) |
 | Run a build, simulation, or test that could outlive the chat | **Agent Dispatcher** admits jobs within resource limits and records durable completion. Linux job execution uses separate systemd cgroups for native workers. |
 | Resume a request and recover its working files | **Goal Ledger** persists the request, next action, and evidence references. **tmp-ttl** lets agents register scratch directories with an expiry and inspect existing leases from a read-only sandbox. |
@@ -30,6 +31,8 @@ Codex can surface an older request again after it compacts the conversation. Goa
 The `SessionStart` hook for compaction puts the latest request ID and status first. Codex can see that the recovery test is done and leave the full suite closed. The agent records status as it works. An `observed` request has an ID and an unknown outcome. [Set up Goal Ledger and see the recovery flow](crates/goal-ledger/README.md)
 
 ## Benchmarks
+
+**R35 held-out hypothesis comparison.** Toolkit and manual Git test-first each solved **6 of 10 tasks** at 4 GiB. Toolkit used **19.939% fewer uncached tokens** and **8.932% less model time**. The comparison cleared the token cap and missed the extra-solve target. [Per-task grades, costs, and method](docs/benchmarks/r35.md)
 
 **R34 hypothesis pilot.** After iterative workflow tuning, the checked arm solved one of two tasks and the control solved none, with 3.578% more uncached tokens. One control grade timed out. [Grades, costs, method, and source pins](docs/benchmarks/r34.md)
 
