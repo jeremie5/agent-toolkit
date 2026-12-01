@@ -30,30 +30,6 @@ Codex can surface an older request again after it compacts the conversation. Goa
 
 The `SessionStart` hook for compaction puts the latest request ID and status first. Codex can see that the recovery test is done and leave the full suite closed. The agent records status as it works. An `observed` request has an ID and an unknown outcome. [Set up Goal Ledger and see the recovery flow](crates/goal-ledger/README.md)
 
-## Benchmarks
-
-**R35 held-out hypothesis comparison.** Toolkit and manual Git test-first each solved **6 of 10 tasks** at 4 GiB. Toolkit used **19.939% fewer uncached tokens** and **8.932% less model time**. The comparison cleared the token cap and missed the extra-solve target. [Per-task grades, costs, and method](docs/benchmarks/r35.md)
-
-**R34 hypothesis pilot.** After iterative workflow tuning, the checked arm solved one of two tasks and the control solved none, with 3.578% more uncached tokens. One control grade timed out. [Grades, costs, method, and source pins](docs/benchmarks/r34.md)
-
-**Continue an implementation draft.** Fresh agents completed the same three SWE-bench Pro V2 tasks under a 4 GiB Dispatcher allocation. The file workflow handed off a Git patch and a runnable check. Toolkit saved, verified, and applied the patch through its CLI. All six patches passed their pinned official checks, and both workflows had zero direct source rereads.
-
-![File draft and check versus Toolkit across three tasks. Uncached tokens fell from 151,913 to 123,494 and agent time from 209.1 to 194.8 seconds. Total model tokens rose from 911,465 to 944,614.](docs/benchmarks/swe-bench-pro-handoffs.png)
-
-Toolkit used **18.7% fewer uncached tokens** and **6.9% less agent time** in this run. **Total model tokens rose 3.6%.** Toolkit received more cached input, and uncached usage rose on the Open Library CLI task. [Per-task counts, method, and earlier comparison](docs/benchmarks/README.md#verified-implementation-handoffs)
-
-**Recover evidence across sessions.** Fresh agents answered the same open-ended questions from the same original project sources, without an attached brief. All scored Toolkit phases earned 8/8 in blind review. The cold chart covers the reader alone. The full chart includes the writer and reader.
-
-![Cold recovery with and without Toolkit. Speaker grille used 35.3% fewer total tokens, 32.4% more uncached input plus output, and 18.5% less time. Artifact Scout used 19.2% fewer total tokens, 37.1% fewer uncached input plus output tokens, and 1.4% less time.](docs/benchmarks/standalone-discovery-cold.png)
-
-![Full workflow with and without Toolkit. Speaker grille used 23.9% fewer total tokens, 10.8% more uncached input plus output, and 10.4% less time. Artifact Scout used 8.9% fewer total tokens, 15.4% fewer uncached input plus output tokens, and 8.7% more time.](docs/benchmarks/standalone-discovery-full.png)
-
-Both standalone discovery tasks used fewer total model tokens with Toolkit. Both saw larger percentage savings during cold recovery than across the full workflow. End to end, the speaker task finished faster with higher uncached usage. Artifact Scout used fewer uncached tokens and took longer. [Method, exact counts, and earlier pilots](docs/benchmarks/README.md#standalone-discovery-with-and-without-toolkit)
-
-**Record one experiment variation.** The baseline wrote a complete setup per revision. The linked workflow recorded the original once, then stored the variation against its parent. Both used the same run evidence. The variation and its result took **1,879 → 365 tool-input tokens**, an **80.6% reduction**. Stored setup bytes across the two revisions fell **48.6%**.
-
-![Complete records used 1,879 tool-input tokens and 8,938 stored setup bytes. Linked revisions used 365 tokens and 4,597 stored setup bytes.](docs/benchmarks/experiment-records.png)
-
 ## Run locally
 
 Install from this checkout with Rust 1.88 or later and a platform C compiler for bundled SQLite.
@@ -78,6 +54,12 @@ args = ["--project", "/absolute/path/to/project", "mcp"]
 ```
 
 See the [MCP guide](docs/app-mcp.md) for combined service setup, allowlists, and migration of existing Toolkit stores. Codex can discover repository skills in [`.agents/skills`](.agents/skills). Copy desired skill folders into another project's `.agents/skills/` or into `$CODEX_HOME/skills/` for user-wide discovery.
+
+## Benchmarks
+
+In a three-task draft handoff comparison, both workflows passed the same official checks. [See the benchmark index for methods, tradeoffs, and data.](docs/benchmarks/README.md)
+
+![Draft handoff comparison. Toolkit used fewer uncached tokens and less agent time. Total model tokens rose.](docs/benchmarks/swe-bench-pro-handoffs.png)
 
 ## Platform support
 
